@@ -52,6 +52,8 @@
     useFirst: true,    // allow for who went first (when recorded)
     mullMode: 'decks', // 'both' | 'decks' | 'off': who 2+ mulligans excuse (see the notes at the top)
     mullPrior: 5,      // a player's usual mulligan rate is shrunk towards the table's as if from this many seats
+    deckMullPrior: 15, // a deck's mulligan rate is compared with its pilots' usual rates, shrunk as if from this many
+                       // seats at exactly their rate; 0 turns it off (decks are then excused every 2+ mulligan)
     firstSd: 0.5,      // prior spread of the going-first effect (logit units, centred on 0)
     mullSd: 1.0,       // prior spread of the 2+ mulligan effect (logit units, centred on 0)
     usePod: true,      // learn how much strength gaps count in 4- and 5+-player pods (3-player is the reference)
@@ -66,12 +68,13 @@
   // Settings with defaults filled in. Numeric settings that are missing, not numbers, or out of range
   // (zero or negative where the default is positive) fall back to the default, so a damaged backup
   // can never turn every rating into NaN.
+  var ZERO_OK = ['deckMullPrior']; // settings where 0 is a real choice (off), not a damaged value
   function settingsOf(db) {
     var s = {}, k, d = (db && db.settings) || {};
     for (k in DEFAULTS) {
       var v = d[k], def = DEFAULTS[k];
       if (v === undefined || v === null) { s[k] = def; continue; }
-      if (typeof def === 'number') { var n = typeof v === 'number' ? v : parseFloat(v); s[k] = isFinite(n) && (def > 0 ? n > 0 : n >= 0) ? n : def; }
+      if (typeof def === 'number') { var n = typeof v === 'number' ? v : parseFloat(v); s[k] = isFinite(n) && (def > 0 && ZERO_OK.indexOf(k) < 0 ? n > 0 : n >= 0) ? n : def; }
       else s[k] = v;
     }
     if (d.mullMode === undefined && d.useMull === false) s.mullMode = 'off'; // older setting
@@ -225,10 +228,10 @@
     if (S.useFirst && anyFirst) { fx.first = params++; init.push(0); quads.push({ idx: [fx.first], coef: [1], c: 0, w: 1 / (S.firstSd * S.firstSd) }); }
     if (S.mullMode !== 'off' && anyMull) { fx.mull2 = params++; init.push(0); quads.push({ idx: [fx.mull2], coef: [1], c: 0, w: 1 / (S.mullSd * S.mullSd) }); }
 
-    var games = [];
+    var games = [], dOff = S.mullMode !== 'off' && db.settings && db.settings._dOff;
     (db.games || []).forEach(function (g) {
       if (!g.seats || g.seats.length < 2 || g.winner == null || !g.seats[g.winner]) return;
-      var gkey = keyOf(g.date, g.seq);
+      var gkey = keyOf(g.date, g.seq), rec = mullRecorded(g.seats);
       var seats = g.seats.map(function (st) {
         var params_ = [], c = 0, pl2 = db.players[st.p], dk2 = db.decks[st.d];
         if (pl2 && !pl2.anon) params_.push(pIdx[st.p]);
@@ -237,6 +240,8 @@
         else if (dk2) { ver = versionAt(dInfo[st.d].ups, gkey); params_.push(dInfo[st.d].idxs[ver]); }
         if (st.first && fx.first != null) params_.push(fx.first);
         if (mullBad(st) && fx.mull2 != null) params_.push(fx.mull2);
+        // a deck that mulligans more (or less) than its pilots usually do carries that part itself
+        if (dOff && rec && dOff[st.d]) c += dOff[st.d];
         return { params: params_, c: c, d: st.d, p: st.p, ver: ver };
       });
       games.push({ seats: seats, winner: g.winner, id: g.id, t: S.usePod ? podT(S.podLearned, seats.length) : 1, n: seats.length });
@@ -390,12 +395,23 @@
     Object.keys(per).forEach(function (p) { rate[p] = (per[p][1] + S.mullPrior * table) / (per[p][0] + S.mullPrior); });
     return { rate: rate, table: table };
   }
+  // How far each deck's 2+ mulligan rate differs from what its pilots usually manage, shrunk towards 0:
+  // (2+ mulligans seen - those expected from its pilots' rates) / (seats + deckMullPrior).
+  function deckMullDev(db, mr, S) {
+    var per = {}, dev = {};
+    if (!(S.deckMullPrior > 0)) return dev;
+    (db.games || []).forEach(function (g) { if (!mullRecorded(g.seats)) return; g.seats.forEach(function (s) {
+      var d = db.decks[s.d]; if (!d || d.anon) return;
+      var r = per[s.d] = per[s.d] || [0, 0]; r[0]++; r[1] += (mullBad(s) ? 1 : 0) - mullRateOf(mr, s.p); }); });
+    Object.keys(per).forEach(function (id) { dev[id] = per[id][1] / (per[id][0] + S.deckMullPrior); });
+    return dev;
+  }
   // logit bonus/penalty for a seat's recorded luck (went first, 2+ mulligans). recorded: whether this game records mulligans.
   function luck(res, st, recorded) {
     var fx = (res && res.fx) || {}, x = 0;
     if (st && st.first && fx.first) x += fx.first.v;
     if (fx.mull2) {
-      if (res.mullRel) { if (recorded) x += fx.mull2.v * ((mullBad(st) ? 1 : 0) - mullRateOf(res.mullRel, st.p)); }
+      if (res.mullRel) { if (recorded) x += fx.mull2.v * ((mullBad(st) ? 1 : 0) - mullRateOf(res.mullRel, st.p) - ((res.mullDev && res.mullDev[st.d]) || 0)); }
       else if (mullBad(st)) x += fx.mull2.v;
     }
     return x;
@@ -487,13 +503,19 @@
     // on, so a quick refit reuses the calibrated spacing instead of quietly re-learning it from fewer games
     var wPlain = warm && warm.stageA ? warm.stageA : warm;
     if (S0.mullMode !== 'decks' || !deep) return fitPlain(db, wPlain, opts);
-    var rA = fitPlain(db, wPlain, opts);
+    var rA = fitPlain(db, wPlain, opts), mr = mullRates(db, S0), dev = deckMullDev(db, mr, S0);
+    if (rA.fx.mull2 && Object.keys(dev).length) {
+      // refit the decks with their own excess mulligans counted against them (the shared effect from the first pass)
+      var off = {}, fv = rA.fx.mull2.v; Object.keys(dev).forEach(function (id) { off[id] = -fv * dev[id]; });
+      var dA = { settings: Object.assign({}, db.settings, { _dOff: off }), players: db.players, decks: db.decks, games: db.games };
+      rA = fitPlain(dA, rA, opts);
+    }
     var pin = {}; Object.keys(rA.deck).forEach(function (id) { var r = rA.deck[id]; if (!r.anon && r.versions && r.versions.length) pin[id] = r.versions.map(function (v) { return bracketToLogit(v.mean, rA.S); }); });
-    var dB = { settings: Object.assign({}, db.settings, { mullMode: 'off', kappa: rA.S.kappa, autoSpacing: false }), players: db.players, decks: db.decks, games: db.games };
+    var dB = { settings: Object.assign({}, db.settings, { mullMode: 'off', kappa: rA.S.kappa, autoSpacing: false, _dOff: null }), players: db.players, decks: db.decks, games: db.games };
     var rB = fitOnce(dB, warm && warm.stageA ? warm.theta : null, { noCov: !!(opts && opts.quick), pin: pin });
     rB.deck = rA.deck; rB.seeds = rA.seeds; rB.calibration = rA.calibration; rB.stageA = rA;
     rB.fx = Object.assign({}, rB.fx); if (rA.fx.mull2) rB.fx.mull2 = rA.fx.mull2;
-    rB.mullRel = mullRates(db, S0);
+    rB.mullRel = mr; rB.mullDev = dev;
     return rB;
   }
   function fitPlain(db, warm, opts) {

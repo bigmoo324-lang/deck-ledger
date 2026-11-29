@@ -704,6 +704,40 @@
     return '<h2>Mulligans</h2><div class="card">' + svgBars(rows, { max: 1 }) +
       '<div class="small muted" style="margin-top:6px">Of the times each player mulliganed, how often they went past the free mulligan to six cards or fewer. Dashed line: everyone (' + Math.round(100 * all.deep) + '%). Games where nobody mulliganed are left out, because they can\u2019t be told apart from games where mulligans weren\u2019t recorded.</div></div>';
   }
+  // Close calls: how your marginal keeps and ships went, against what the app expected from the players and
+  // decks alone (no mulligan allowance), as an odds multiplier. A 6-card hand's multiplier is the bar a marginal
+  // 7 has to beat: if close keeps do better than your 6-card games, keeping them is right, and the reverse.
+  function oddsMult(rows) {
+    var w = 0, v = 0; rows.forEach(function (r) { w += r[1]; v += r[0] * (1 - r[0]); });
+    var f = function (m) { var t = 0; rows.forEach(function (r) { t += r[0] * m / (1 - r[0] + r[0] * m); }); return t; };
+    var solve = function (t) { var lo = 1e-3, hi = 1e3; for (var i = 0; i < 60; i++) { var mid = Math.sqrt(lo * hi); if (f(mid) < t) lo = mid; else hi = mid; } return Math.sqrt(lo * hi); };
+    var sd = Math.sqrt(v), e = 0; rows.forEach(function (r) { e += r[0]; });
+    return { n: rows.length, w: w, e: e, m: solve(Math.max(w, 0.3)), lo: solve(Math.max(w - 1.96 * sd, 0.1)), hi: w + 1.96 * sd >= rows.length - 0.05 ? Infinity : solve(w + 1.96 * sd) };
+  }
+  function closeCard(res) {
+    var me = myId(); if (!me) return '';
+    var keep = [], ship = [], six = [], any = false;
+    db.games.forEach(function (g) {
+      var i = -1; g.seats.forEach(function (s, j) { if (s.p === me) i = j; }); if (i < 0) return;
+      var s = g.seats[i]; if (s.closeKeep || s.closeShip) any = true;
+      if (!(s.closeKeep || s.closeShip || s.mull >= 2)) return;
+      var bare = g.seats.map(function (x) { return { p: x.p, d: x.d, first: x.first }; });
+      var p = E.predict(res, db, bare)[i], row = [p, g.winner === i ? 1 : 0];
+      if (s.closeKeep) keep.push(row); if (s.closeShip) ship.push(row); if (s.mull >= 2) six.push(row);
+    });
+    if (!any) return '';
+    var fmt = function (n) { return n === Infinity ? 'more' : n >= 10 ? n.toFixed(0) : n.toFixed(2); };
+    var line = function (label, rows, what) {
+      if (!rows.length) return '<div class="row small" style="padding:5px 0"><span class="grow">' + label + '</span><span class="muted">none yet</span></div>';
+      var o = oddsMult(rows), ok = o.n >= 5 && o.w > 0 && o.w < o.n; // all wins or all losses has no finite multiplier
+      return '<div style="padding:5px 0"><div class="row small"><span class="grow">' + label + ' <span class="muted">· ' + o.n + ' ' + what + '</span></span><b>' + (ok ? '×' + fmt(o.m) : '<span class="muted">too few</span>') + '</b></div>' +
+        '<div class="small muted">won ' + o.w + ', expected ' + o.e.toFixed(1) + (ok ? ' · rough range ×' + fmt(o.lo) + ' to ×' + fmt(o.hi) : '') + '</div></div>';
+    };
+    var few = Math.min(keep.length, ship.length) < 30;
+    return '<h2>Close calls</h2><div class="card">' +
+      line('Close keeps', keep, keep.length === 1 ? 'game' : 'games') + line('Close ships', ship, ship.length === 1 ? 'game' : 'games') + line('All your 6-card-or-fewer games', six, six.length === 1 ? 'game' : 'games') +
+      '<div class="small muted" style="margin-top:6px">Your odds of winning compared with what the players and decks alone predict (×1 = as expected). A close keep is worth keeping if close keeps do better than going to six cards does' + (few ? '. With fewer than about 30 of each, the ranges are too wide to say' : '') + '.</div></div>';
+  }
   // Where the games disagree most with your estimates (estimated decks with 5+ games).
   function estGapCard(res) {
     var rows = Object.keys(res.deck).filter(function (k) { var d = db.decks[k], r = res.deck[k]; return d && !d.anon && !d.needsSeed && !r.anon && r.games >= 5; })
@@ -807,7 +841,7 @@
       '<div class="small muted" style="margin-top:6px">Each game is predicted from all the <i>other</i> games, then checked against what happened. Bars: how often seats in that predicted range actually won. Dashed line: the average prediction. Bars near the dashes mean the percentages are honest.</div>' +
       '<div class="small" style="margin-top:8px">Prediction skill: <b>' + skill + '%</b> better than guessing equal chances, over ' + cnt + ' games' + (skill < 5 ? ' (not much yet; this needs more games)' : '') + '.</div>' +
       '<div class="small muted" style="margin-top:4px">' + ((ui.statsScope || 'mine') === 'mine' ? 'Scored on the games you played. Every game still helps the app learn; games you were not in are just harder to predict, because they are full of guests and decks you have not estimated.' : 'Includes games you were not in. These are full of guests and unestimated decks, so they score lower.') + '</div></div>' +
-      luckCard(res) + freshCard(res) + estGapCard(res) + mullCard() +
+      luckCard(res) + freshCard(res) + estGapCard(res) + mullCard() + closeCard(res) +
       (podRows.length ? '<h2>Your win rate by pod size</h2><div class="card">' + svgBars(podRows, { max: 1 }) + '<div class="small muted" style="margin-top:6px">Dashed line: what the app expected given who was at the table.</div></div>' : '') +
       '<h2>Games per month</h2><div class="card">' + svgBars(monthRows, { max: mmax }) + '</div>' +
       (oppRows ? '<h2>Opponents</h2><div class="card">' + oppRows + '</div>' : '') };
@@ -867,7 +901,8 @@
       var db0 = before.deck[s.d], da = after.deck[s.d], pb = before.player[s.p], pa = after.player[s.p];
       var deckLine = dk && !dk.anon && db0 && da ? E.labelFor(da.mean) + ' \u00b7 ' + db0.mean.toFixed(2) + ' \u2192 ' + da.mean.toFixed(2) + ' ' + fmtDelta(da.mean, db0.mean) : (dk ? 'not rated (' + (dk.autoSeed || dk.needsSeed ? 'assumed table level ' : 'estimate ') + E.labelFor(after.seeds[s.d]) + ')' : '');
       var skillLine = pl && !pl.anon && pb && pa ? 'skill ' + sgn(pb.skill) + ' \u2192 ' + sgn(pa.skill) + ' ' + fmtDelta(pa.skill, pb.skill) : '';
-      var tags = (s.first ? '<span class="pill">went first</span>' : '') + ((s.mull || 0) > 0 ? '<span class="pill">' + s.mull + (s.mull === 1 ? ' mulligan' : ' mulligans') + '</span>' : '');
+      var tags = (s.first ? '<span class="pill">went first</span>' : '') + ((s.mull || 0) > 0 ? '<span class="pill">' + s.mull + (s.mull === 1 ? ' mulligan' : ' mulligans') + '</span>' : '') +
+        (s.closeKeep ? '<span class="pill">close keep</span>' : '') + (s.closeShip ? '<span class="pill">close ship</span>' : '');
       return '<div class="card' + (won ? ' winner-card on' : '') + '"><div class="row">' + deckArt(db.decks[s.d]) + '<div class="grow"><div class="name">' + (won ? '\ud83c\udfc6 ' : '') + pLink(s.p) + tags + '</div><div class="sub">' + dLink(s.d) + '</div>' +
         '<div class="small" style="margin-top:6px">' + deckLine + '</div>' + (skillLine ? '<div class="small muted">' + skillLine + '</div>' : '') + '</div>' +
         '<div class="rate"><b class="pct" style="font-size:18px">' + Math.round(pr[i] * 100) + '%</b><span>pre-game</span></div></div></div>';
@@ -1000,7 +1035,10 @@
       '<button class="chip' + (anyFirst ? '' : ' on') + '" data-act="setFirst" data-i="-1">Not sure</button></div>';
     var mull = '<div class="card">' + draft.seats.map(function (s, i) {
       var m = Math.min(s.mull || 0, 3);
-      return '<div class="mullrow"><span class="grow">' + esc(seatTitle(s, i)) + '</span><div class="seg mini">' + [0, 1, 2, 3].map(function (v) { return '<button class="' + (m === v ? 'on' : '') + '" data-act="setMull" data-i="' + i + '" data-v="' + v + '">' + (v === 3 ? '3+' : v) + '</button>'; }).join('') + '</div></div>';
+      var close = s.p && s.p === myId() ? '<div class="chips close-row"><span class="small muted">Close call:</span>' +
+        '<button class="chip' + (s.closeKeep ? ' on' : '') + '" data-act="setClose" data-i="' + i + '" data-v="closeKeep">Keep</button>' +
+        (m > 0 ? '<button class="chip' + (s.closeShip ? ' on' : '') + '" data-act="setClose" data-i="' + i + '" data-v="closeShip">Ship</button>' : '') + '</div>' : '';
+      return '<div class="mullrow"><span class="grow">' + esc(seatTitle(s, i)) + '</span><div class="seg mini">' + [0, 1, 2, 3].map(function (v) { return '<button class="' + (m === v ? 'on' : '') + '" data-act="setMull" data-i="' + i + '" data-v="' + v + '">' + (v === 3 ? '3+' : v) + '</button>'; }).join('') + '</div></div>' + close;
     }).join('') + '</div>';
     return { title: 'Result', back: true, body:
       '<h2>Who won?</h2><p class="muted small">Percentages are the app\u2019s pre-game win chances, including who went first and mulligans once you set them. Tap the winner.</p>' + cards +
@@ -1246,7 +1284,7 @@
     draft = { editId: g.id, date: g.date, step: 1, winner: null, seats: g.seats.map(function (s) {
       var pl = db.players[s.p], dk = db.decks[s.d];
       var o = { p: pl && pl.anon ? 'guest' : s.p, d: dk && dk.anon ? { anonSeed: dk.seed, keep: true } : s.d, origP: s.p, origD: s.d };
-      if (s.first) o.first = true; if (s.mull) o.mull = s.mull; return o;
+      if (s.first) o.first = true; if (s.mull) o.mull = s.mull; if (s.closeKeep) o.closeKeep = true; if (s.closeShip) o.closeShip = true; return o;
     }) };
     stack = []; sheet = null; form = {}; route = { name: 'log' }; pushHist(); render(true);
   };
@@ -1321,7 +1359,9 @@
   A.bringMode = function (d) { db.settings.bringMode = d.v; save(); render(); };
   A.bringPick = function (d) { var me = myId(), s = draft && draft.seats.find(function (x) { return x.p === me; }); if (s) s.d = d.id; back(); };
   A.setFirst = function (d) { var i = +d.i; draft.seats.forEach(function (s, j) { if (j === i) s.first = true; else delete s.first; }); render(); };
-  A.setMull = function (d) { var s = draft.seats[+d.i]; if (!s) return; if (+d.v > 0) s.mull = +d.v; else delete s.mull; render(); };
+  A.setMull = function (d) { var s = draft.seats[+d.i]; if (!s) return; if (+d.v > 0) s.mull = +d.v; else { delete s.mull; delete s.closeShip; } render(); };
+  // your own close calls: a keep or a ship you nearly decided the other way (Stats compares how they went)
+  A.setClose = function (d) { var s = draft.seats[+d.i]; if (!s || (d.v !== 'closeKeep' && d.v !== 'closeShip')) return; if (s[d.v]) delete s[d.v]; else s[d.v] = true; draft.touched = true; persistDraft(); render(); };
   A.saveGame = function () {
     if (draft.winner == null) return;
     var seats = draft.seats.map(function (s) {
@@ -1329,7 +1369,7 @@
       if (!p || p === 'guest') { p = uid(); db.players[p] = { id: p, name: 'Guest', anon: true, created: Date.now() }; }
       if (!d) { var id0 = uid(); db.decks[id0] = { id: id0, name: 'Unknown deck', ownerId: p, anon: true, autoSeed: true, seed: 3.5, updates: [], created: Date.now() }; d = id0; }
       else if (typeof d === 'object') { var id = uid(); db.decks[id] = { id: id, name: 'Unknown deck', ownerId: p, anon: true, seed: d.anonSeed, updates: [], created: Date.now() }; d = id; }
-      var out = { p: p, d: d }; if (s.first) out.first = true; if (s.mull > 0) out.mull = s.mull; return out;
+      var out = { p: p, d: d }; if (s.first) out.first = true; if (s.mull > 0) out.mull = s.mull; if (s.closeKeep) out.closeKeep = true; if (s.closeShip && s.mull > 0) out.closeShip = true; return out;
     });
     var g;
     if (draft.editId) {

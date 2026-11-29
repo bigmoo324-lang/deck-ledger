@@ -17,6 +17,10 @@ After a game, the Result screen asks who won, who went first and how many mullig
 
 Mulligans have three modes. "Decks only" (default): a deck is not blamed for a bad opening hand, but each player's skill keeps their own mulligan habits; ratings are fitted in two stages (decks with mulligans allowed for, then players with those decks held fixed), and a known mulligan shifts the odds only by how far it differs from that player's usual rate. "Decks and players" forgives both. "Nothing" ignores mulligans.
 
+In "Decks only", a deck is still held responsible for mulliganing more (or less) than its pilots usually do: each deck's 2+ mulligan rate is compared with its pilots' usual rates, shrunk heavily towards no difference (as if from 15 extra seats at exactly their rate), so a deck only carries this once it has plenty of recorded games. A player's general mulligan rate stays with the player.
+
+On the Result screen your own seat also has "Close call: Keep / Ship" (Ship appears once you mulligan): tick them when a keep or a ship was a near thing. Stats > Close calls compares how those games went with your 6-card-or-fewer games, as odds against what the players and decks alone predict. If close keeps do better than going to six cards, keeping them is right. It needs roughly 30 of each before the ranges say much.
+
 A "patch" file (it has `"deckLedgerPatch": 1` at the top) fills in who went first and mulligans on games you already have, matched by game and player. Import it like a backup. It only fills blanks: a game where you have recorded either yourself keeps your values, and nothing else changes, so importing it again is harmless.
 
 ## Table size

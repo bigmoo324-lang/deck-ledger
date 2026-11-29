@@ -133,3 +133,5 @@ svg[data-scrub] { touch-action: pan-y; cursor: crosshair; user-select: none; -we
 .chart-range { display: flex; gap: 6px; margin: -2px 0 8px; }
 .chart-range button { padding: 4px 10px; border-radius: 999px; font-size: 13px; background: var(--card2); color: var(--muted); }
 .chart-range button.on { background: var(--accent); color: #fff; }
+
+.close-row{margin:-2px 0 8px;align-items:center;gap:6px}.close-row .small{margin-right:2px}
