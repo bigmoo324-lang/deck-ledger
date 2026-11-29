@@ -585,7 +585,8 @@
     var grid = (opts.yticks || []).map(function (t) { return '<line x1="' + pl + '" x2="' + (w - pr) + '" y1="' + Y(t.v).toFixed(1) + '" y2="' + Y(t.v).toFixed(1) + '" stroke="var(--line)" stroke-width="1"/><text x="' + (pl - 4) + '" y="' + (Y(t.v) + 3).toFixed(1) + '" font-size="9" fill="var(--muted)" text-anchor="end">' + t.label + '</text>'; }).join('');
     var xl = (opts.xlabels || []).map(function (t) { return '<text x="' + X(t.i).toFixed(1) + '" y="' + (h - 6) + '" font-size="9" fill="var(--muted)" text-anchor="middle">' + esc(t.label) + '</text>'; }).join('');
     var dots = series.map(function (p, i) { return '<circle cx="' + X(i).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) + '" r="2.5" fill="' + (p.won ? 'var(--good)' : 'var(--accent)') + '"/>'; }).join('');
-    return '<svg viewBox="0 0 ' + w + ' ' + h + '" width="100%" style="display:block;overflow:visible">' + grid + '<path d="' + band + '" fill="var(--accent)" opacity=".18"/><path d="' + line + '" fill="none" stroke="var(--accent)" stroke-width="2"/>' + dots + xl + '</svg>';
+    var scrub = series.some(function (p) { return p.t; }) ? ' data-scrub="' + esc(JSON.stringify(series.map(function (p, i) { return { x: +X(i).toFixed(1), y: +Y(p.y).toFixed(1), t: p.t || '', g: p.gid || '' }; }))) + '" data-top="' + pt + '" data-bottom="' + (h - pb) + '"' : '';
+    return '<svg viewBox="0 0 ' + w + ' ' + h + '" width="100%" style="display:block;overflow:visible"' + scrub + '>' + grid + '<path d="' + band + '" fill="var(--accent)" opacity=".18"/><path d="' + line + '" fill="none" stroke="var(--accent)" stroke-width="2"/>' + dots + xl + (scrub ? '<g class="scrub-mark"></g>' : '') + '</svg>';
   }
   function svgBars(rows, opts) {
     // rows: [{label, value, value2?, text}] value in [0,1] (or scaled by opts.max)
@@ -622,36 +623,50 @@
     player: ['Skill over time', 'Skill after each game, as the app would have rated it then, in bracket steps above or below a typical player. Green dots are wins; the band is one standard deviation.'],
     deck: ['Rating over time', 'Rating after each game, as the app would have rated it then. Green dots are wins; the band is one standard deviation.']
   };
-  function chartFrame(kind, inner) { return '<h2>' + CHART_TEXT[kind][0] + '</h2><div class="card">' + inner + '<div class="small muted" style="margin-top:6px">' + CHART_TEXT[kind][1] + '</div></div>'; }
+  var chartRange = (function () { try { return localStorage.getItem('deckledger.chartRange') || '25'; } catch (e) { return '25'; } })();
+  function chartFrame(kind, inner, total) {
+    var chips = total > 10 ? '<div class="chart-range">' + [['10', 'Last 10'], ['25', 'Last 25'], ['all', 'All']].filter(function (o) { return o[0] === 'all' || +o[0] < total; }).map(function (o) { return '<button class="' + (rangeFor(total) === o[0] ? 'on' : '') + '" data-act="chartRange" data-v="' + o[0] + '">' + o[1] + '</button>'; }).join('') + '</div>' : '';
+    return '<h2>' + CHART_TEXT[kind][0] + '</h2><div class="card">' + chips + inner +
+      '<div class="scrub-out small muted">Touch or drag across the chart to read a game.</div>' +
+      '<div class="small muted" style="margin-top:2px">' + CHART_TEXT[kind][1] + '</div></div>';
+  }
+  function rangeFor(total) { return chartRange !== 'all' && +chartRange < total ? chartRange : 'all'; }
+  // Build the series for a history chart: your starting point, then a point per game; with a range, only the last N games.
+  function historySeries(hs, start, label) {
+    var total = hs.length, rg = rangeFor(total), shown = rg === 'all' ? hs : hs.slice(-(+rg));
+    var pts = shown.map(function (q, k) { var n = total - shown.length + k + 1; return Object.assign({}, q, { t: 'Game ' + n + ' of ' + total + ' \u00b7 ' + q.x + ' \u00b7 ' + (q.won ? 'won' : 'lost') + ' \u00b7 ' + label(q) }); });
+    return rg === 'all' ? [Object.assign({}, start, { t: 'Starting point \u00b7 ' + label(start) })].concat(pts) : pts;
+  }
+  function chartXLabels(series) {
+    var xl = [{ i: 0, label: series[0].x === 'start' ? 'start' : series[0].x.slice(5) }, { i: series.length - 1, label: series[series.length - 1].x.slice(5) }];
+    if (series.length > 6) xl.splice(1, 0, { i: Math.floor(series.length / 2), label: series[Math.floor(series.length / 2)].x.slice(5) });
+    return xl;
+  }
   function lazyChart(kind, id, make) {
     var n = db.games.filter(function (g) { return g.seats.some(function (s) { return kind === 'player' ? s.p === id : s.d === id; }); }).length;
     if (n < 2) return '';
     if (histCache[kind + ':' + id + '|' + db.rev]) return make();
     var el = 'lazy-' + kind + '-' + id, at = route;
     setTimeout(function () { if (route !== at) return; var t = document.getElementById(el); if (t) t.outerHTML = make(); }, 30);
-    return '<div id="' + el + '">' + chartFrame(kind, '<svg viewBox="0 0 320 150" width="100%" style="display:block;overflow:visible"><text x="160" y="80" text-anchor="middle" font-size="12" fill="currentColor" opacity="0.5">Drawing the chart\u2026</text></svg>') + '</div>';
+    return '<div id="' + el + '">' + chartFrame(kind, '<svg viewBox="0 0 320 150" width="100%" style="display:block;overflow:visible"><text x="160" y="80" text-anchor="middle" font-size="12" fill="currentColor" opacity="0.5">Drawing the chart\u2026</text></svg>', n) + '</div>';
   }
   function playerChart(p) {
     var hs = ratingHistory('player', p.id); if (hs.length < 2) return '';
     var start = (E.SKILL_TIERS[p.skill || 'avg'] || 0);
-    var series = [{ x: 'start', y: start, lo: start, hi: start, won: false }].concat(hs);
+    var series = historySeries(hs, { x: 'start', y: start, lo: start, hi: start, won: false }, function (q) { return 'skill ' + sgn(q.y) + (q.hi > q.lo ? ' \u00b1' + ((q.hi - q.lo) / 2).toFixed(2) : ''); });
     var lo = Math.min.apply(null, series.map(function (q) { return q.lo; })), hi = Math.max.apply(null, series.map(function (q) { return q.hi; }));
     var ymin = Math.floor(lo * 2) / 2 - 0.25, ymax = Math.ceil(hi * 2) / 2 + 0.25;
     var ticks = []; for (var t = Math.ceil(ymin * 2) / 2; t <= ymax; t += 0.5) ticks.push({ v: t, label: (t > 0 ? '+' : t < 0 ? '−' : '') + Math.abs(t).toFixed(1) });
-    var xl = [{ i: 0, label: 'start' }, { i: series.length - 1, label: hs[hs.length - 1].x.slice(5) }];
-    if (series.length > 6) xl.splice(1, 0, { i: Math.floor(series.length / 2), label: series[Math.floor(series.length / 2)].x.slice(5) });
-    return chartFrame('player', svgLine(series, { w: 320, h: 150, ymin: ymin, ymax: ymax, yticks: ticks, xlabels: xl }));
+    return chartFrame('player', svgLine(series, { w: 320, h: 150, ymin: ymin, ymax: ymax, yticks: ticks, xlabels: chartXLabels(series) }), hs.length);
   }
   function deckChart(d) {
     var hs = deckHistory(d.id); if (hs.length < 2) return '';
     var seed = { x: 'start', y: d.needsSeed ? F().seeds[d.id] : d.seed, lo: d.needsSeed ? F().seeds[d.id] : d.seed, hi: d.needsSeed ? F().seeds[d.id] : d.seed, won: false };
-    var series = [seed].concat(hs);
+    var series = historySeries(hs, seed, function (q) { return E.labelFor(q.y) + ' ' + q.y.toFixed(2) + (q.hi > q.lo ? ' \u00b1' + ((q.hi - q.lo) / 2).toFixed(2) : ''); });
     var lo = Math.min.apply(null, series.map(function (p) { return p.lo; })), hi = Math.max.apply(null, series.map(function (p) { return p.hi; }));
     var ymin = Math.max(1, Math.floor(lo * 2) / 2 - 0.25), ymax = Math.min(6, Math.ceil(hi * 2) / 2 + 0.25);
     var ticks = []; for (var b = Math.ceil(ymin); b <= Math.floor(ymax); b++) ticks.push({ v: b, label: 'B' + b });
-    var xl = [{ i: 0, label: 'start' }, { i: series.length - 1, label: hs[hs.length - 1].x.slice(5) }];
-    if (series.length > 6) xl.splice(1, 0, { i: Math.floor(series.length / 2), label: series[Math.floor(series.length / 2)].x.slice(5) });
-    return chartFrame('deck', svgLine(series, { w: 320, h: 150, ymin: ymin, ymax: ymax, yticks: ticks, xlabels: xl }));
+    return chartFrame('deck', svgLine(series, { w: 320, h: 150, ymin: ymin, ymax: ymax, yticks: ticks, xlabels: chartXLabels(series) }), hs.length);
   }
 
   // ---------------------------------------------------------------- stats screen
@@ -831,21 +846,26 @@
 
   // ---------------------------------------------------------------- game page
   var withoutCache = {};
-  function fitWithout(gid) {
-    var k = gid + '|' + db.rev;
-    if (!withoutCache[k]) { withoutCache = {}; withoutCache[k] = E.fit({ settings: db.settings, players: db.players, decks: db.decks, games: db.games.filter(function (g) { return g.id !== gid; }) }, F(), { quick: true }); }
-    return withoutCache[k];
+  // Ratings going into a game and coming out of it, as the app rated them at the time (only earlier games count),
+  // so a game's "after" is the next game's "before" unless other games were logged in between.
+  var chronoCache = {};
+  function chronoFits(g) {
+    var k = g.id + '|' + db.rev; if (chronoCache[k]) return chronoCache[k];
+    var order = db.games.slice().sort(function (a, b) { return gkey(a) < gkey(b) ? -1 : 1; }), at = order.indexOf(g), full = F();
+    var mk = function (games) { return E.fit({ settings: db.settings, players: db.players, decks: db.decks, games: games }, full, { quick: true }); };
+    chronoCache = {}; chronoCache[k] = { before: mk(order.slice(0, at)), after: mk(order.slice(0, at + 1)) };
+    return chronoCache[k];
   }
   function fmtDelta(x) { var v = Math.abs(x) < 0.005 ? 0 : x; return '<span class="' + (v > 0 ? 'w' : 'muted') + '">' + (v > 0 ? '\u25B2 +' : v < 0 ? '\u25BC \u2212' : '\u00b7 ') + Math.abs(v).toFixed(2) + '</span>'; }
   V.game = function () {
     var g = db.games.find(function (x) { return x.id === route.id; }); if (!g) return notFound();
-    var after = F(), before = fitWithout(g.id);
-    var pr = E.predict(before, db, g.seats, after.seeds);
+    var cf = chronoFits(g), after = cf.after, before = cf.before;
+    var pr = E.predict(before, db, g.seats, before.seeds);
     var rows = g.seats.map(function (s, i) {
       var won = i === g.winner, dk = db.decks[s.d], pl = db.players[s.p];
       var db0 = before.deck[s.d], da = after.deck[s.d], pb = before.player[s.p], pa = after.player[s.p];
-      var deckLine = dk && !dk.anon && db0 && da ? E.labelFor(da.mean) + ' ' + da.mean.toFixed(2) + ' ' + fmtDelta(da.mean - db0.mean) : (dk ? 'not rated (' + (dk.autoSeed || dk.needsSeed ? 'assumed table level ' : 'estimate ') + E.labelFor(after.seeds[s.d]) + ')' : '');
-      var skillLine = pl && !pl.anon && pb && pa ? 'skill ' + sgn(pa.skill) + ' ' + fmtDelta(pa.skill - pb.skill) : '';
+      var deckLine = dk && !dk.anon && db0 && da ? E.labelFor(da.mean) + ' \u00b7 ' + db0.mean.toFixed(2) + ' \u2192 ' + da.mean.toFixed(2) + ' ' + fmtDelta(da.mean - db0.mean) : (dk ? 'not rated (' + (dk.autoSeed || dk.needsSeed ? 'assumed table level ' : 'estimate ') + E.labelFor(after.seeds[s.d]) + ')' : '');
+      var skillLine = pl && !pl.anon && pb && pa ? 'skill ' + sgn(pb.skill) + ' \u2192 ' + sgn(pa.skill) + ' ' + fmtDelta(pa.skill - pb.skill) : '';
       var tags = (s.first ? '<span class="pill">went first</span>' : '') + ((s.mull || 0) > 0 ? '<span class="pill">' + s.mull + (s.mull === 1 ? ' mulligan' : ' mulligans') + '</span>' : '');
       return '<div class="card' + (won ? ' winner-card on' : '') + '"><div class="row">' + deckArt(db.decks[s.d]) + '<div class="grow"><div class="name">' + (won ? '\ud83c\udfc6 ' : '') + pLink(s.p) + tags + '</div><div class="sub">' + dLink(s.d) + '</div>' +
         '<div class="small" style="margin-top:6px">' + deckLine + '</div>' + (skillLine ? '<div class="small muted">' + skillLine + '</div>' : '') + '</div>' +
@@ -856,7 +876,7 @@
     return { title: 'Game', back: true, body:
       '<div class="muted small">' + esc(g.date) + (g.note ? ' \u00b7 ' + esc(g.note) : '') + ' \u00b7 ' + g.seats.length + ' players</div>' +
       (surprise ? '<p class="small">' + surprise + '</p>' : '') +
-      '<p class="small muted">Arrows show how much this game moved each rating, in brackets. Percentages are the win chances the app would have given before the game' + (g.seats.some(function (s) { return s.first || s.mull >= 2; }) ? ', allowing for who went first and mulligans' : '') + '.</p>' +
+      '<p class="small muted">Each rating going into this game \u2192 after it, as the app rated them at the time (later games don\u2019t count), matching the history charts. Percentages are the chances it gave before the game' + (g.seats.some(function (s) { return s.first || s.mull >= 2; }) ? ', allowing for who went first and mulligans' : '') + '.</p>' +
       rows + (feels ? '<p class="small muted">Taps: ' + feels + '</p>' : '') +
       '<label>Date</label><input type="date" data-game-date="' + g.id + '" value="' + esc(g.date) + '">' +
       '<button class="btn" data-act="editGame" data-id="' + g.id + '">Edit players, decks or winner</button>' +
@@ -870,10 +890,13 @@
       var lg = db.games.filter(function (g) { return g.seats.some(function (s) { return s.p === me; }); }).sort(function (a, b) { return gkey(a) < gkey(b) ? 1 : -1; })[0];
       if (lg) { var s = lg.seats.find(function (x) { return x.p === me; }); if (db.decks[s.d] && !db.decks[s.d].anon && !db.decks[s.d].retired) d0 = s.d; }
     }
-    draft = { date: today(), started: today(), step: 1, winner: null, seats: [0, 1, 2, 3].map(function (i) { return { p: i === 0 && me ? me : null, d: i === 0 ? d0 : null }; }) };
+    // start from your last game's players (same seats); your deck is the one you last used, others' decks are left to pick
+    var seats = lg ? lg.seats.map(function (x) { var pl = db.players[x.p]; return x.p === me ? { p: me, d: d0 } : { p: pl && !pl.anon && !pl.retired ? x.p : null, d: null }; })
+      : [0, 1, 2, 3].map(function (i) { return { p: i === 0 && me ? me : null, d: i === 0 ? d0 : null }; });
+    draft = { date: today(), started: today(), step: 1, winner: null, seats: seats };
     stack = []; sheet = null; form = {}; route = { name: 'log' }; render(true);
   }
-  function seatReady(s) { return !s.d || !!s.p; } // blank seats become guests; a deck needs a pilot
+  function seatReady(s) { return true; } // a seat with no player is a guest, with or without a deck
   function myTableSeed() { var me = myId(); if (!me || !draft) return null; var mine = draft.seats.find(function (s) { return s.p === me && s.d && typeof s.d === 'string' && db.decks[s.d] && !db.decks[s.d].needsSeed; }); return mine ? db.decks[mine.d].seed : null; }
   function seatLabelP(s) { return s.p ? pName(s.p) : null; }
   function seatShowP(s) { return seatLabelP(s) || 'Guest'; }
@@ -894,6 +917,8 @@
 
   V.log = function () {
     if (!draft) startLog();
+    // a new game's date follows today unless you picked one, so a draft left open for days doesn't keep its old date
+    if (!draft.editId && !draft.dateSet) draft.date = today();
     if (draft.step === 2) return logWinner();
     var hasLast = db.games.length > 0;
     var seats = draft.seats.map(function (s, i) {
@@ -906,7 +931,7 @@
     var ready = draft.seats.length >= 2 && draft.seats.every(seatReady);
     var resumed = !draft.editId && draft.started && draft.started !== today() ? '<div class="note">Continuing a game you started on ' + esc(draft.started) + '. Tap Start over below to begin a new one.</div>' : '';
     return { title: draft.editId ? 'Edit game' : 'Log a game', back: !!draft.editId, body: resumed +
-      (hasLast && !draft.editId ? '<div class="chips"><button class="chip" data-act="repeatPod">Same pod as last game</button></div>' : '') + seats +
+      seats +
       (draft.seats.length < 6 ? '<button class="btn sec" data-act="addSeat">Add a seat</button>' : '') +
       (myId() && draft.seats.some(function (s) { return s.p === myId(); }) && draft.seats.some(function (s) { return s.p !== myId() && (s.p || s.d); }) ? '<button class="btn sec" data-act="open" data-name="bring">Which of my decks fits this table?</button>' : '') +
       '<label>Date</label><input type="date" data-dr="date" value="' + esc(draft.date) + '">' +
@@ -1256,7 +1281,7 @@
 
   // --- logging
   A.pickP = function (d) { openSheet({ type: 'player', seat: +d.i }); };
-  A.pickD = function (d) { if (!draft.seats[+d.i].p) { toast('Choose the player first, or leave both blank for a guest'); return; } openSheet({ type: 'deck', seat: +d.i, mode: 'list' }); };
+  A.pickD = function (d) { openSheet({ type: 'deck', seat: +d.i, mode: 'list' }); }; // no player = a guest: pick a deck or estimate an unknown one
   A.usePlayer = function (d) { draft.seats[sheet.seat].p = d.id; sheet = null; if (!popHist(function () { render(); })) render(); };
   A.newPlayerOpen = function () { sheet.adding = true; form.newName = ''; form.skill = 'avg'; form.skillConf = 'fair'; form.dlOn = false; form.dlb = 3; form.dlt = 1; render(); };
   A.newPlayerSave = function () {
@@ -1319,7 +1344,7 @@
       g.feels = (g.feels || []).filter(function (f) { return seats.some(function (st) { return st.d === f.d; }); });
       pruneGuestsIn(db); save(); draft = null; toast('Game updated'); stack = []; route = { name: 'game', id: g.id }; render(true); return;
     }
-    g = { id: uid(), date: draft.date || today(), seq: nextSeq(), seats: seats, winner: draft.winner, feels: [] };
+    g = { id: uid(), date: (draft.dateSet && draft.date) || today(), seq: nextSeq(), seats: seats, winner: draft.winner, feels: [] };
     db.games.push(g); save();
     draft = null;
     var s = S(), res = F();
@@ -1348,6 +1373,7 @@
   // --- settings / backup
   A.hideReview = function () { db.settings.hideReview = true; save(); toast('Hidden. Review estimates stays under More.'); render(); };
   A.statsScope = function (d) { ui.statsScope = d.v; render(true); };
+  A.chartRange = function (d) { chartRange = d.v; try { localStorage.setItem('deckledger.chartRange', d.v); } catch (e) { /* ignore */ } render(); };
   A.showArt = function (d) { db.settings.showArt = d.v === '1'; save(); render(); };
   A.usePod = function (d) { db.settings.usePod = d.v === '1'; save(); render(); };
   A.useFirst = function (d) { db.settings.useFirst = d.v === '1'; save(); render(); };
@@ -1427,6 +1453,20 @@
   }
   A.importPaste = function () { importText(form.paste || ''); };
 
+  // history charts: touch or drag to read a point (sideways drags only; vertical drags still scroll the page)
+  var scrubbing = null;
+  function scrubAt(svg, clientX) {
+    var pts; try { pts = JSON.parse(svg.getAttribute('data-scrub')); } catch (e) { return; }
+    var r = svg.getBoundingClientRect(), vb = svg.viewBox.baseVal, x = (clientX - r.left) * vb.width / r.width, k = 0;
+    pts.forEach(function (q, i) { if (Math.abs(q.x - x) < Math.abs(pts[k].x - x)) k = i; });
+    var q = pts[k], top = +svg.getAttribute('data-top'), bot = +svg.getAttribute('data-bottom');
+    var mark = svg.querySelector('.scrub-mark'); if (mark) mark.innerHTML = '<line x1="' + q.x + '" x2="' + q.x + '" y1="' + top + '" y2="' + bot + '" stroke="var(--text)" stroke-width="1" opacity=".45"/><circle cx="' + q.x + '" cy="' + q.y + '" r="5" fill="none" stroke="var(--text)" stroke-width="1.5"/>';
+    var out = svg.parentNode.querySelector('.scrub-out');
+    if (out) { out.classList.remove('muted'); out.innerHTML = '<b>' + esc(q.t) + '</b>' + (q.g ? ' \u00b7 <a class="lnk" data-act="open" data-name="game" data-id="' + esc(q.g) + '">open game</a>' : ''); }
+  }
+  document.addEventListener('pointerdown', function (e) { var sv = e.target.closest && e.target.closest('svg[data-scrub]'); if (!sv) return; scrubbing = sv; scrubAt(sv, e.clientX); });
+  document.addEventListener('pointermove', function (e) { if (scrubbing) scrubAt(scrubbing, e.clientX); });
+  ['pointerup', 'pointercancel'].forEach(function (t) { document.addEventListener(t, function () { scrubbing = null; }); });
   // actions that change the game being logged (so it is worth keeping as a draft)
   var TOUCH = { usePlayer: 1, newPlayerSave: 1, useDeck: 1, useUnknown: 1, newDeckSave: 1, rmSeat: 1, addSeat: 1, repeatPod: 1, toWinner: 1, win: 1, setFirst: 1, setMull: 1, bringPick: 1 };
   // ---------------------------------------------------------------- events
@@ -1441,7 +1481,7 @@
     if (t.dataset.cmd) { if (form.pick) delete form.pick[t.dataset.f]; if (CMD) updateSuggest(t); else loadCommanders(function () { updateSuggest(t); }); }
     if (t.dataset.search) { ui.search = ui.search || {}; ui.search[t.dataset.search] = t.value; ui.focusSearch = t.dataset.search; render(); }
     if (t.dataset.s === 'kappa') { var kv = parseFloat(t.value), kn = document.getElementById('kapnote'); if (kn && isFinite(kv) && kv > 0) kn.innerHTML = kappaNote(kv); }
-    if (t.dataset.dr && draft) { draft[t.dataset.dr] = t.value; draft.touched = true; persistDraft(); }
+    if (t.dataset.dr && draft) { draft[t.dataset.dr] = t.value; if (t.dataset.dr === 'date') draft.dateSet = true; draft.touched = true; persistDraft(); }
     if (route.name === 'update' && t.dataset.f === 'cards') { var n = document.getElementById('upnote'); if (n && db.decks[route.id]) n.innerHTML = updateNote(db.decks[route.id]); }
   });
   document.addEventListener('change', function (e) {

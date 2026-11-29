@@ -127,3 +127,9 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .suggest .sug { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 7px 10px; border-radius: 10px; background: var(--card); margin-bottom: 4px; font-size: 15px; }
 .suggest .sug .art-thumb { width: 28px; height: 28px; }
 .pick .v { display: inline-flex; align-items: center; }
+/* history charts: touch to read, range chips */
+svg[data-scrub] { touch-action: pan-y; cursor: crosshair; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.scrub-out { min-height: 36px; margin-top: 6px; line-height: 18px; }
+.chart-range { display: flex; gap: 6px; margin: -2px 0 8px; }
+.chart-range button { padding: 4px 10px; border-radius: 999px; font-size: 13px; background: var(--card2); color: var(--muted); }
+.chart-range button.on { background: var(--accent); color: #fff; }
