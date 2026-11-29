@@ -856,7 +856,8 @@
     chronoCache = {}; chronoCache[k] = { before: mk(order.slice(0, at)), after: mk(order.slice(0, at + 1)) };
     return chronoCache[k];
   }
-  function fmtDelta(x) { var v = Math.abs(x) < 0.005 ? 0 : x; return '<span class="' + (v > 0 ? 'w' : 'muted') + '">' + (v > 0 ? '\u25B2 +' : v < 0 ? '\u25BC \u2212' : '\u00b7 ') + Math.abs(v).toFixed(2) + '</span>'; }
+  function fmtDelta(after, before) { var r2 = function (n) { return parseFloat(n.toFixed(2)); }; var v = r2(r2(after) - r2(before)); // from the shown, rounded numbers so the change always matches them
+    return '<span class="' + (v > 0 ? 'w' : 'muted') + '">' + (v > 0 ? '\u25B2 +' : v < 0 ? '\u25BC \u2212' : '\u00b7 ') + Math.abs(v).toFixed(2) + '</span>'; }
   V.game = function () {
     var g = db.games.find(function (x) { return x.id === route.id; }); if (!g) return notFound();
     var cf = chronoFits(g), after = cf.after, before = cf.before;
@@ -864,8 +865,8 @@
     var rows = g.seats.map(function (s, i) {
       var won = i === g.winner, dk = db.decks[s.d], pl = db.players[s.p];
       var db0 = before.deck[s.d], da = after.deck[s.d], pb = before.player[s.p], pa = after.player[s.p];
-      var deckLine = dk && !dk.anon && db0 && da ? E.labelFor(da.mean) + ' \u00b7 ' + db0.mean.toFixed(2) + ' \u2192 ' + da.mean.toFixed(2) + ' ' + fmtDelta(da.mean - db0.mean) : (dk ? 'not rated (' + (dk.autoSeed || dk.needsSeed ? 'assumed table level ' : 'estimate ') + E.labelFor(after.seeds[s.d]) + ')' : '');
-      var skillLine = pl && !pl.anon && pb && pa ? 'skill ' + sgn(pb.skill) + ' \u2192 ' + sgn(pa.skill) + ' ' + fmtDelta(pa.skill - pb.skill) : '';
+      var deckLine = dk && !dk.anon && db0 && da ? E.labelFor(da.mean) + ' \u00b7 ' + db0.mean.toFixed(2) + ' \u2192 ' + da.mean.toFixed(2) + ' ' + fmtDelta(da.mean, db0.mean) : (dk ? 'not rated (' + (dk.autoSeed || dk.needsSeed ? 'assumed table level ' : 'estimate ') + E.labelFor(after.seeds[s.d]) + ')' : '');
+      var skillLine = pl && !pl.anon && pb && pa ? 'skill ' + sgn(pb.skill) + ' \u2192 ' + sgn(pa.skill) + ' ' + fmtDelta(pa.skill, pb.skill) : '';
       var tags = (s.first ? '<span class="pill">went first</span>' : '') + ((s.mull || 0) > 0 ? '<span class="pill">' + s.mull + (s.mull === 1 ? ' mulligan' : ' mulligans') + '</span>' : '');
       return '<div class="card' + (won ? ' winner-card on' : '') + '"><div class="row">' + deckArt(db.decks[s.d]) + '<div class="grow"><div class="name">' + (won ? '\ud83c\udfc6 ' : '') + pLink(s.p) + tags + '</div><div class="sub">' + dLink(s.d) + '</div>' +
         '<div class="small" style="margin-top:6px">' + deckLine + '</div>' + (skillLine ? '<div class="small muted">' + skillLine + '</div>' : '') + '</div>' +
