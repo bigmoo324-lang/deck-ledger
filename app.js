@@ -893,15 +893,16 @@
   function gamesInOrder() { if (orderCache.rev !== db.rev) orderCache = { rev: db.rev, list: db.games.slice().sort(function (a, b) { return gkey(a) < gkey(b) ? -1 : 1; }) }; return orderCache.list; }
   function hashPick(key, arr) { var h = 0; for (var i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0; return arr[Math.abs(h) % arr.length]; }
   function ordinal(n) { var s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
-  function seatName(s) { var p = db.players[s.p]; return p && !p.anon ? p.name : 'A guest'; }
+  function seatName(s) { var p = db.players[s.p]; return p && !p.anon ? p.name : 'a guest'; }
   function deckNm(id) { var d = db.decks[id]; return d && !d.anon ? d.name : 'an unknown deck'; }
   function lvlOf(fit, id) { var r = fit.deck[id]; return r && !r.anon ? r.mean : (fit.seeds[id] != null ? fit.seeds[id] : (db.decks[id] ? db.decks[id].seed : 3.5)); }
   // Every comment has a score (how interesting) and a few wordings, picked by the game's id so they don't change on reload.
+  var STORY_MIN = 5; // below this a comment isn't worth showing (favourite won, went first, a debut...)
   function gameStory(g, before, after) {
     var out = [], order = gamesInOrder(), at = order.indexOf(g), prev = at < 0 ? [] : order.slice(0, at);
     var n = g.seats.length, w = g.winner, ws = g.seats[w], W = esc(seatName(ws)), pr = E.predict(before, db, g.seats, before.seeds);
     var pct = function (x) { return Math.round(100 * x) + '%'; };
-    var add = function (score, key, texts) { out.push({ s: score, k: key.replace(/[0-9].*$/, ''), t: hashPick(g.id + key, texts) }); };
+    var add = function (score, key, texts) { var t = hashPick(g.id + key, texts); out.push({ s: score, k: key.replace(/[0-9].*$/, ''), t: t.charAt(0).toUpperCase() + t.slice(1) }); };
     var fair = 1 / n, top = pr.indexOf(Math.max.apply(null, pr)), lo = Math.min.apply(null, pr), hi = Math.max.apply(null, pr);
     var wPlayer = db.players[ws.p] && !db.players[ws.p].anon ? ws.p : null;
     // chances
@@ -909,7 +910,7 @@
       ? ['Big upset: ' + W + ' had just ' + pct(pr[w]) + ' going in.', 'Against the odds: ' + W + ' won from only ' + pct(pr[w]) + '.', 'Nobody saw this coming: ' + W + ' was given ' + pct(pr[w]) + '.']
       : ['An upset: ' + W + ' won from ' + pct(pr[w]) + '.', W + ' beat the odds, starting at ' + pct(pr[w]) + '.', 'A surprise win for ' + W + ' (' + pct(pr[w]) + ' going in).']);
     else if (w === top && pr[w] > fair * 1.5) add(3, 'fav', [W + ' was favourite at ' + pct(pr[w]) + ' and delivered.', 'As expected: the ' + pct(pr[w]) + ' favourite won.', 'No surprises: ' + W + ' went in at ' + pct(pr[w]) + '.']);
-    if (top !== w && pr[top] > fair * 1.4) add(5, 'fell', [esc(seatName(g.seats[top])) + ' went in as favourite (' + pct(pr[top]) + ') but couldn’t close it out.', 'The favourite, ' + esc(seatName(g.seats[top])) + ' at ' + pct(pr[top]) + ', didn’t win this one.']);
+    if (top !== w && pr[top] >= 0.5) add(4 + (pr[top] - 0.5) * 10, 'fell', [esc(seatName(g.seats[top])) + ' went in as favourite (' + pct(pr[top]) + ') but couldn’t close it out.', 'The favourite, ' + esc(seatName(g.seats[top])) + ' at ' + pct(pr[top]) + ', didn’t win this one.']);
     if (hi - lo < 0.08) add(4, 'even', ['Evenly matched: every seat had between ' + pct(lo) + ' and ' + pct(hi) + '.', 'A coin flip on paper: all seats between ' + pct(lo) + ' and ' + pct(hi) + '.']);
     // luck
     var wm = ws.mull || 0;
@@ -922,13 +923,15 @@
       var streak = 1; for (var k = mine.length - 1; k >= 0; k--) { var xi = mine[k].seats.findIndex(function (s) { return s.p === wPlayer; }); if (mine[k].winner === xi) streak++; else break; }
       var dry = 0; for (var j = mine.length - 1; j >= 0; j--) { var yi = mine[j].seats.findIndex(function (s) { return s.p === wPlayer; }); if (mine[j].winner === yi) break; dry++; }
       var everWon = mine.some(function (x) { return x.seats[x.winner] && x.seats[x.winner].p === wPlayer; });
-      if (streak >= 3) add(5 + streak, 'streak', [W + '’s ' + ordinal(streak) + ' win in a row.', W + ' is on a roll: ' + streak + ' wins in a row.']);
+      if (streak >= 4) add(3 + streak, 'streak', [W + '’s ' + ordinal(streak) + ' win in a row.', W + ' is on a roll: ' + streak + ' wins in a row.']);
       else if (!everWon && mine.length >= 3) add(7, 'firstwin', [W + '’s first ever win, at the ' + ordinal(mine.length + 1) + ' attempt.', 'At last: a first win for ' + W + ' after ' + mine.length + ' games.']);
-      else if (dry >= 5) add(6, 'dry', [W + '’s first win in ' + (dry + 1) + ' games.', 'A ' + dry + '-game drought ends for ' + W + '.']);
-      // revenge on someone who won your last game together
+      else if (dry >= 8) add(6, 'dry', [W + '’s first win in ' + (dry + 1) + ' games.', 'A ' + dry + '-game drought ends for ' + W + '.']);
+      // beating someone who had won your last few games together
       g.seats.forEach(function (s, i) {
         if (i === w || !db.players[s.p] || db.players[s.p].anon) return;
-        for (var q = prev.length - 1; q >= 0; q--) { var x = prev[q]; if (!x.seats.some(function (y) { return y.p === wPlayer; }) || !x.seats.some(function (y) { return y.p === s.p; })) continue; if (x.seats[x.winner] && x.seats[x.winner].p === s.p) add(5, 'rev' + i, ['Revenge: ' + W + ' beat ' + esc(seatName(s)) + ', who won their last game together.', W + ' got one back on ' + esc(seatName(s)) + ' after losing their last meeting.']); break; }
+        var lost = 0;
+        for (var q = prev.length - 1; q >= 0; q--) { var x = prev[q]; if (!x.seats.some(function (y) { return y.p === wPlayer; }) || !x.seats.some(function (y) { return y.p === s.p; })) continue; if (x.seats[x.winner] && x.seats[x.winner].p === s.p) lost++; else break; }
+        if (lost >= 3) add(3 + lost, 'rev' + i, [W + ' finally beat ' + esc(seatName(s)) + ', who had won their last ' + lost + ' games together.', W + ' got revenge on ' + esc(seatName(s)) + ', who had won their last ' + lost + ' games together.']);
       });
     } else add(4, 'guest', ['A guest took this one.', 'The guest stole the win.', 'Win for the guest.']);
     // the end of someone else's run
@@ -936,16 +939,16 @@
       if (i === w || !db.players[s.p] || db.players[s.p].anon) return;
       var theirs = prev.filter(function (x) { return x.seats.some(function (y) { return y.p === s.p; }); }), run = 0;
       for (var k2 = theirs.length - 1; k2 >= 0; k2--) { var zi = theirs[k2].seats.findIndex(function (y) { return y.p === s.p; }); if (theirs[k2].winner === zi) run++; else break; }
-      if (run >= 3) add(5, 'end' + i, [esc(seatName(s)) + '’s winning run ends at ' + run + '.', W + ' ended ' + esc(seatName(s)) + '’s ' + run + '-game winning run.']);
+      if (run >= 4) add(2 + run, 'end' + i, [esc(seatName(s)) + '’s winning run ends at ' + run + '.', W + ' ended ' + esc(seatName(s)) + '’s ' + run + '-game winning run.']);
     });
     // decks
     var wd = db.decks[ws.d];
     if (wd && !wd.anon) {
       var dPrev = prev.filter(function (x) { return x.seats.some(function (s) { return s.d === ws.d; }); });
       var dWins = dPrev.filter(function (x) { return x.seats[x.winner] && x.seats[x.winner].d === ws.d; }).length;
-      if (!dPrev.length) add(6, 'debut', [esc(wd.name) + ' won on its debut.', 'A winning debut for ' + esc(wd.name) + '.']);
+      if (!dPrev.length) add(5, 'debut', [esc(wd.name) + ' won on its debut.', 'A winning debut for ' + esc(wd.name) + '.']);
       else if (!dWins && dPrev.length >= 3) add(6, 'dfirst', ['First win for ' + esc(wd.name) + ', in its ' + ordinal(dPrev.length + 1) + ' game.', esc(wd.name) + ' finally wins, at game ' + (dPrev.length + 1) + '.']);
-      if (wd.ownerId && wd.ownerId !== ws.p && wPlayer && db.players[wd.ownerId] && !db.players[wd.ownerId].anon) add(5, 'borrow', [W + ' won with ' + esc(pName(wd.ownerId)) + '’s ' + esc(wd.name) + '.', 'A win on a borrowed deck: ' + W + ' piloting ' + esc(pName(wd.ownerId)) + '’s ' + esc(wd.name) + '.']);
+      if (wd.ownerId && wd.ownerId !== ws.p && wPlayer && db.players[wd.ownerId] && !db.players[wd.ownerId].anon) add(4, 'borrow', [W + ' won with ' + esc(pName(wd.ownerId)) + '’s ' + esc(wd.name) + '.', 'A win on a borrowed deck: ' + W + ' piloting ' + esc(pName(wd.ownerId)) + '’s ' + esc(wd.name) + '.']);
     }
     g.seats.forEach(function (s, i) { var d = db.decks[s.d]; if (i !== w && d && !d.anon && !prev.some(function (x) { return x.seats.some(function (y) { return y.d === s.d; }); })) add(2, 'deb' + i, ['Debut for ' + esc(d.name) + '.', 'First outing for ' + esc(d.name) + '.']); });
     var lv = g.seats.map(function (s) { return lvlOf(before, s.d); }), minLv = Math.min.apply(null, lv), maxLv = Math.max.apply(null, lv);
@@ -1069,7 +1072,7 @@
       var extra = '<div class="small" style="margin-top:6px">' + deckLine + '</div>' + (skillLine ? '<div class="small muted">' + skillLine + '</div>' : '');
       return seatCard(i, deckArt(dk), esc(seatTitle(w.seats[i] || { p: s.p }, i)), esc(dk ? (dk.anon ? 'Unknown deck' : dk.name) : '?'), seatTags(w.seats[i] || s, w), pr[i], won, extra);
     }).join('');
-    var story = gameStory(g, before, after).slice(0, 3);
+    var story = gameStory(g, before, after).filter(function (c) { return c.s >= STORY_MIN; }).slice(0, 1);
     return { title: 'Game', back: true, body: undoRow() +
       '<div class="row date-row"><span class="muted small grow">' + g.seats.length + ' players · <a class="lnk" data-act="open" data-name="day" data-date="' + esc(g.date) + '">see that day</a></span><input type="date" data-game-date="' + g.id + '" value="' + esc(g.date) + '"></div>' +
       (story.length ? '<div class="card story">' + story.map(function (c) { return '<div class="story-item">' + c.t + '</div>'; }).join('') + '</div>' : '') +
@@ -1289,10 +1292,10 @@
       var b = df.fits[j], a = df.fits[j + 1], pr = E.predict(b, db, g.seats, b.seeds), mi = me ? g.seats.findIndex(function (s) { return s.p === me; }) : -1;
       if (mi >= 0) { played++; exp += pr[mi]; if (g.winner === mi) wins++; var d = g.seats[mi].d; if (!decks[d]) { decks[d] = { g: 0, w: 0 }; dorder.push(d); } decks[d].g++; if (g.winner === mi) decks[d].w++; }
       g.seats.forEach(function (s, i) { var k = db.players[s.p] && !db.players[s.p].anon ? s.p : 'guest'; tally[k] = tally[k] || { g: 0, w: 0 }; tally[k].g++; if (i === g.winner) tally[k].w++; });
-      gameStory(g, b, a).slice(0, 3).forEach(function (c) { story.push({ s: c.s, k: c.k, t: c.t, g: g, j: j }); });
+      gameStory(g, b, a).filter(function (c) { return c.s >= STORY_MIN; }).slice(0, 1).forEach(function (c) { story.push({ s: c.s, k: c.k, t: c.t, g: g, j: j }); });
     });
     story.sort(function (x, y) { return y.s - x.s; });
-    var per = {}, kinds = {}, hl = story.filter(function (c) { if (kinds[c.k]) return false; per[c.g.id] = (per[c.g.id] || 0) + 1; if (per[c.g.id] > 2) return false; kinds[c.k] = 1; return true; }).slice(0, 5); // one of each kind, at most two per game
+    var per = {}, kinds = {}, hl = story.filter(function (c) { if (kinds[c.k]) return false; per[c.g.id] = (per[c.g.id] || 0) + 1; if (per[c.g.id] > 2) return false; kinds[c.k] = 1; return true; }).slice(0, 3); // the best few, one of each kind
     var you = '';
     if (played) {
       var sb = F0.player[me], sa = F1.player[me];
