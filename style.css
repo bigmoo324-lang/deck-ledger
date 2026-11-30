@@ -135,3 +135,37 @@ svg[data-scrub] { touch-action: pan-y; cursor: crosshair; user-select: none; -we
 .chart-range button.on { background: var(--accent); color: #fff; }
 
 .close-row{margin:-2px 0 8px;align-items:center;gap:6px}.close-row .small{margin-right:2px}
+
+/* one game page: seat cards with a winner button, summary rows into subpages */
+.seatcard { display: flex; align-items: stretch; padding: 0; overflow: hidden; }
+.seatcard .seat-main { flex: 1; min-width: 0; text-align: left; padding: 12px 10px 12px 14px; color: inherit; }
+.seatcard .seat-main .name { overflow: hidden; text-overflow: ellipsis; }
+.seatcard .tags { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; }
+.seatcard .tags .pill { margin-left: 0; }
+.seatcard .trophy { width: 70px; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-left: 1px solid color-mix(in srgb, var(--muted) 22%, transparent); color: inherit; }
+.seatcard .trophy .pct { font-size: 18px; }
+.seatcard .trophy .cup { font-size: 20px; filter: grayscale(1); opacity: .35; }
+.seatcard .trophy.on .cup { filter: none; opacity: 1; }
+.date-row { margin: 0 0 10px; gap: 10px; align-items: center; }
+.date-row input[type=date] { width: auto; flex: none; padding: 8px 10px; }
+.navrow { display: flex; align-items: center; width: 100%; text-align: left; gap: 8px; color: inherit; }
+.navrow .chev { font-size: 22px; color: var(--muted); }
+.undo-row { display: flex; align-items: center; gap: 10px; background: var(--card2); border-radius: 12px; padding: 8px 8px 8px 12px; margin: 0 0 10px; font-size: 14px; }
+.seat-who { align-items: center; gap: 10px; padding: 2px 0 10px; margin-bottom: 6px; border-bottom: 1px solid color-mix(in srgb, var(--muted) 22%, transparent); }
+.sheet .item.cur { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sheet .item.danger-item span { color: var(--bad); }
+
+/* history by day, filters, game stories, notes */
+.day-head { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 14px 4px 6px; color: inherit; }
+.day-head .rec { color: var(--muted); }
+.day-head .chev, .navrow .chev { font-size: 20px; color: var(--muted); }
+.filters { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0 6px; }
+.filters select { width: 100%; padding: 9px 10px; font-size: 14px; }
+.filters select.on { outline: 2px solid var(--accent); outline-offset: -2px; }
+.story { padding: 6px 14px; }
+.story .story-item { display: block; padding: 8px 0; color: inherit; text-decoration: none; font-size: 15px; }
+.story .story-item + .story-item { border-top: 1px solid color-mix(in srgb, var(--muted) 18%, transparent); }
+a.story-item { cursor: pointer; }
+.day-deck { padding: 6px 0 2px; gap: 6px; align-items: center; }
+.note-line { margin-top: 4px; font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+textarea[data-game-note], textarea[data-dr=note] { width: 100%; min-height: 54px; resize: vertical; }

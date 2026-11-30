@@ -85,6 +85,7 @@
       if (typeof s.d === 'string' && !db.decks[s.d]) s.d = null;
     });
     if (d.winner != null && !d.seats[d.winner]) d.winner = null;
+    if (d.feels) Object.keys(d.feels).forEach(function (k) { if (!db.decks[k]) delete d.feels[k]; });
     return d;
   }
   function resetTabs() { tabState = {}; logDraft = null; draft = null; curTab = 'decks'; persistDraft(); }
@@ -239,7 +240,7 @@
   var hist = { depth: 0 };
   function pushHist() { try { history.pushState({ dl: ++hist.depth }, ''); } catch (e) { /* ignore */ } }
   function popHist(fn) { if (hist.depth > 0) { hist.pending = fn || null; history.back(); return true; } return false; }
-  function nav(name, params) { stack.push(route); route = Object.assign({ name: name }, params || {}); form = {}; sheet = null; pushHist(); render(true); }
+  function nav(name, params) { if (sheet && sheet.dirty) sheetGone(); stack.push(route); route = Object.assign({ name: name }, params || {}); form = {}; sheet = null; pushHist(); render(true); }
   function back() { route = stack.pop() || { name: 'decks' }; form = {}; sheet = null; render(true); }
   function openSheet(sh) { sheet = sh; if (ui.search) { delete ui.search.sheetP; delete ui.search.sheetD; } pushHist(); render(); }
   window.addEventListener('popstate', function (e) {
@@ -247,9 +248,8 @@
     var d = e.state && typeof e.state.dl === 'number' ? e.state.dl : 0;
     hist.depth = d;
     if (hist.pending) { var fn = hist.pending; hist.pending = null; fn(); return; }
-    if (sheet) { sheet = null; render(); return; }
+    if (sheet) { sheetGone(); render(); return; }
     if (stack.length) { back(); return; }
-    if (route.name === 'log' && draft && draft.step === 2) { draft.step = 1; render(true); return; }
     if (route.name !== 'decks' || curTab !== 'decks') tab('decks');
   });
   try { history.replaceState({ dl: 0 }, ''); } catch (e) { /* ignore */ }
@@ -271,9 +271,9 @@
     }
     delete tabState[name]; stack = []; form = {}; draft = null; route = { name: name }; render(true); // tapping the tab you are on: back to its main screen
   }
-  var TAB_OF = { decks: 'decks', deck: 'decks', newdeck: 'decks', editdeck: 'decks', update: 'decks', review: 'decks', game: 'history', stats: 'more',
+  var TAB_OF = { decks: 'decks', deck: 'decks', newdeck: 'decks', editdeck: 'decks', update: 'decks', review: 'decks', game: 'history', day: 'history', games: 'history', stats: 'more',
     players: 'players', player: 'players', newplayer: 'players', editplayer: 'players', guests: 'players', promote: 'players',
-    log: 'log', feel: 'log', history: 'history', more: 'more', welcome: 'more' };
+    log: 'log', luck: 'log', felt: 'log', history: 'history', more: 'more', welcome: 'more' };
   var ICONS = {
     decks: '<rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M9 8h6M9 12h6M9 16h3"/>',
     players: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.5 2.7-6 6-6s6 2.5 6 6"/><circle cx="17" cy="9" r="2.4"/><path d="M17 14.2c2.3.2 4 2 4 4.8"/>',
@@ -348,12 +348,7 @@
         '<div class="rate"><b>' + E.labelFor(v.mean) + '</b><span>' + v.mean.toFixed(2) + ' ±' + v.sd.toFixed(1) + '</span></div></div></div>';
     }).reverse().join('');
     var v0 = r.versions[0];
-    var recent = db.games.filter(function (g) { return g.seats.some(function (s) { return s.d === d.id; }); })
-      .sort(function (a, b) { return gkey(a) < gkey(b) ? 1 : -1; }).slice(0, 6).map(function (g) {
-        var i = g.seats.findIndex(function (s) { return s.d === d.id; }), won = g.winner === i;
-        var opp = g.seats.filter(function (s, j) { return j !== i; }).map(function (s) { return pLink(s.p); }).join(', ');
-        return '<button class="row small hist" style="padding:6px 0;width:100%" data-act="open" data-name="game" data-id="' + g.id + '"><span style="width:44px" class="' + (won ? 'w' : 'muted') + '">' + (won ? 'Won' : 'Lost') + '</span><span class="grow muted">vs ' + opp + '</span><span class="muted">' + esc(g.date) + ' \u203a</span></button>';
-      }).join('');
+    var recent = recentCards(function (g) { return g.seats.some(function (s) { return s.d === d.id; }); }, 3);
     return { title: esc(d.name), back: true, body: deckArt(d, 'art-banner') +
       (cmdrText(d) ? '<div class="muted" style="margin-top:-4px">' + esc(cmdrText(d)) + '</div>' : '') +
       '<div class="big-label">' + E.labelFor(r.mean) + '</div>' +
@@ -370,7 +365,7 @@
       (d.needsSeed ? '<div class="card"><div class="row"><div class="grow"><div class="name">Not estimated by you</div><div class="sub">Starting point assumed from ' + (WHY[(res.seeds.__why || {})[d.id]] || 'defaults') + '</div></div><div class="rate"><b>' + E.labelFor(res.seeds[d.id]) + '</b><span>' + res.seeds[d.id].toFixed(2) + '</span></div></div></div>' :
       '<div class="card"><div class="row"><div class="grow"><div class="name">Your estimate</div><div class="sub">' + confText(d.conf) + ' \u00b7 the starting point before results' + estDateText(d) + '</div></div><div class="rate"><b>' + E.labelFor(d.seed) + '</b><span>' + d.seed.toFixed(2) + '</span></div></div></div>') +
       lazyChart('deck', d.id, function () { return deckChart(d); }) +
-      (recent ? '<h2>Recent games</h2><div class="card">' + recent + '</div>' : '') +
+      (recent ? '<h2>Recent games</h2>' + recent + (r.games > 3 ? '<button class="btn sec" data-act="gamesFor" data-d="' + d.id + '" data-title="' + esc(d.name) + '">All ' + r.games + ' games</button>' : '') : '') +
       '<button class="btn sec" data-act="open" data-name="editdeck" data-id="' + d.id + '">Edit deck</button>' };
   };
 
@@ -472,6 +467,7 @@
         return '<button class="card' + (d.retired ? ' dim' : '') + '" data-act="open" data-name="deck" data-id="' + d.id + '"><div class="row">' + deckArt(d) + '<div class="grow"><div class="name">' + esc(d.name) + '</div>' + (cmdrText(d) ? '<div class="sub">' + esc(cmdrText(d)) + '</div>' : '') + '<div class="sub">' + dr.wins + ' won of ' + dr.games + '</div><div style="margin-top:4px">' + estStatus(d, res) + '</div></div><div class="rate"><b>' + E.labelFor(dr.mean) + '</b><span>' + dr.mean.toFixed(2) + '</span></div></div></button>';
       }).join('') || '<div class="muted small">No decks yet.</div>') +
       '<button class="btn" data-act="open" data-name="newdeck" data-owner="' + p.id + '">Add a deck for ' + esc(p.name) + '</button>' +
+      (function () { var rc = recentCards(function (g) { return g.seats.some(function (s) { return s.p === p.id; }); }, 3); return rc ? '<h2>Recent games</h2>' + rc + (r.games > 3 ? '<button class="btn sec" data-act="gamesFor" data-p="' + p.id + '" data-title="' + esc(p.name) + '">All ' + r.games + ' games</button>' : '') : ''; })() +
       '<button class="btn sec" data-act="open" data-name="editplayer" data-id="' + p.id + '">Edit player</button>' };
   };
 
@@ -892,30 +888,194 @@
   }
   function fmtDelta(after, before) { var r2 = function (n) { return parseFloat(n.toFixed(2)); }; var v = r2(r2(after) - r2(before)); // from the shown, rounded numbers so the change always matches them
     return '<span class="' + (v > 0 ? 'w' : 'muted') + '">' + (v > 0 ? '\u25B2 +' : v < 0 ? '\u25BC \u2212' : '\u00b7 ') + Math.abs(v).toFixed(2) + '</span>'; }
+  // ---------------------------------------------------------------- game stories: short comments on what was notable
+  var orderCache = { rev: -1, list: [] };
+  function gamesInOrder() { if (orderCache.rev !== db.rev) orderCache = { rev: db.rev, list: db.games.slice().sort(function (a, b) { return gkey(a) < gkey(b) ? -1 : 1; }) }; return orderCache.list; }
+  function hashPick(key, arr) { var h = 0; for (var i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0; return arr[Math.abs(h) % arr.length]; }
+  function ordinal(n) { var s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
+  function seatName(s) { var p = db.players[s.p]; return p && !p.anon ? p.name : 'A guest'; }
+  function deckNm(id) { var d = db.decks[id]; return d && !d.anon ? d.name : 'an unknown deck'; }
+  function lvlOf(fit, id) { var r = fit.deck[id]; return r && !r.anon ? r.mean : (fit.seeds[id] != null ? fit.seeds[id] : (db.decks[id] ? db.decks[id].seed : 3.5)); }
+  // Every comment has a score (how interesting) and a few wordings, picked by the game's id so they don't change on reload.
+  function gameStory(g, before, after) {
+    var out = [], order = gamesInOrder(), at = order.indexOf(g), prev = at < 0 ? [] : order.slice(0, at);
+    var n = g.seats.length, w = g.winner, ws = g.seats[w], W = esc(seatName(ws)), pr = E.predict(before, db, g.seats, before.seeds);
+    var pct = function (x) { return Math.round(100 * x) + '%'; };
+    var add = function (score, key, texts) { out.push({ s: score, k: key.replace(/[0-9].*$/, ''), t: hashPick(g.id + key, texts) }); };
+    var fair = 1 / n, top = pr.indexOf(Math.max.apply(null, pr)), lo = Math.min.apply(null, pr), hi = Math.max.apply(null, pr);
+    var wPlayer = db.players[ws.p] && !db.players[ws.p].anon ? ws.p : null;
+    // chances
+    if (pr[w] < fair * 0.6) add(8 + (fair * 0.6 - pr[w]) * 20, 'up', pr[w] < 0.1
+      ? ['Big upset: ' + W + ' had just ' + pct(pr[w]) + ' going in.', 'Against the odds: ' + W + ' won from only ' + pct(pr[w]) + '.', 'Nobody saw this coming: ' + W + ' was given ' + pct(pr[w]) + '.']
+      : ['An upset: ' + W + ' won from ' + pct(pr[w]) + '.', W + ' beat the odds, starting at ' + pct(pr[w]) + '.', 'A surprise win for ' + W + ' (' + pct(pr[w]) + ' going in).']);
+    else if (w === top && pr[w] > fair * 1.5) add(3, 'fav', [W + ' was favourite at ' + pct(pr[w]) + ' and delivered.', 'As expected: the ' + pct(pr[w]) + ' favourite won.', 'No surprises: ' + W + ' went in at ' + pct(pr[w]) + '.']);
+    if (top !== w && pr[top] > fair * 1.4) add(5, 'fell', [esc(seatName(g.seats[top])) + ' went in as favourite (' + pct(pr[top]) + ') but couldn’t close it out.', 'The favourite, ' + esc(seatName(g.seats[top])) + ' at ' + pct(pr[top]) + ', didn’t win this one.']);
+    if (hi - lo < 0.08) add(4, 'even', ['Evenly matched: every seat had between ' + pct(lo) + ' and ' + pct(hi) + '.', 'A coin flip on paper: all seats between ' + pct(lo) + ' and ' + pct(hi) + '.']);
+    // luck
+    var wm = ws.mull || 0;
+    if (wm >= 2) add(wm >= 3 ? 8 : 7, 'mw', [W + ' won despite mulliganing to ' + (wm >= 3 ? 'five' : 'six') + '.', 'Down to ' + (wm >= 3 ? 'five' : 'six') + ' cards and still won: ' + W + '.']);
+    g.seats.forEach(function (s, i) { if (i !== w && (s.mull || 0) >= 3) add(3, 'mp' + i, ['Rough start for ' + esc(seatName(s)) + ': down to five cards or fewer.', esc(seatName(s)) + ' had to mulligan to five.']); });
+    if (ws.first) add(2, 'first', ['Going first worked out for ' + W + '.', W + ' went first and made it count.']);
+    // players' runs
+    if (wPlayer) {
+      var mine = prev.filter(function (x) { return x.seats.some(function (s) { return s.p === wPlayer; }); });
+      var streak = 1; for (var k = mine.length - 1; k >= 0; k--) { var xi = mine[k].seats.findIndex(function (s) { return s.p === wPlayer; }); if (mine[k].winner === xi) streak++; else break; }
+      var dry = 0; for (var j = mine.length - 1; j >= 0; j--) { var yi = mine[j].seats.findIndex(function (s) { return s.p === wPlayer; }); if (mine[j].winner === yi) break; dry++; }
+      var everWon = mine.some(function (x) { return x.seats[x.winner] && x.seats[x.winner].p === wPlayer; });
+      if (streak >= 3) add(5 + streak, 'streak', [W + '’s ' + ordinal(streak) + ' win in a row.', W + ' is on a roll: ' + streak + ' wins in a row.']);
+      else if (!everWon && mine.length >= 3) add(7, 'firstwin', [W + '’s first ever win, at the ' + ordinal(mine.length + 1) + ' attempt.', 'At last: a first win for ' + W + ' after ' + mine.length + ' games.']);
+      else if (dry >= 5) add(6, 'dry', [W + '’s first win in ' + (dry + 1) + ' games.', 'A ' + dry + '-game drought ends for ' + W + '.']);
+      // revenge on someone who won your last game together
+      g.seats.forEach(function (s, i) {
+        if (i === w || !db.players[s.p] || db.players[s.p].anon) return;
+        for (var q = prev.length - 1; q >= 0; q--) { var x = prev[q]; if (!x.seats.some(function (y) { return y.p === wPlayer; }) || !x.seats.some(function (y) { return y.p === s.p; })) continue; if (x.seats[x.winner] && x.seats[x.winner].p === s.p) add(5, 'rev' + i, ['Revenge: ' + W + ' beat ' + esc(seatName(s)) + ', who won their last game together.', W + ' got one back on ' + esc(seatName(s)) + ' after losing their last meeting.']); break; }
+      });
+    } else add(4, 'guest', ['A guest took this one.', 'The guest stole the win.', 'Win for the guest.']);
+    // the end of someone else's run
+    g.seats.forEach(function (s, i) {
+      if (i === w || !db.players[s.p] || db.players[s.p].anon) return;
+      var theirs = prev.filter(function (x) { return x.seats.some(function (y) { return y.p === s.p; }); }), run = 0;
+      for (var k2 = theirs.length - 1; k2 >= 0; k2--) { var zi = theirs[k2].seats.findIndex(function (y) { return y.p === s.p; }); if (theirs[k2].winner === zi) run++; else break; }
+      if (run >= 3) add(5, 'end' + i, [esc(seatName(s)) + '’s winning run ends at ' + run + '.', W + ' ended ' + esc(seatName(s)) + '’s ' + run + '-game winning run.']);
+    });
+    // decks
+    var wd = db.decks[ws.d];
+    if (wd && !wd.anon) {
+      var dPrev = prev.filter(function (x) { return x.seats.some(function (s) { return s.d === ws.d; }); });
+      var dWins = dPrev.filter(function (x) { return x.seats[x.winner] && x.seats[x.winner].d === ws.d; }).length;
+      if (!dPrev.length) add(6, 'debut', [esc(wd.name) + ' won on its debut.', 'A winning debut for ' + esc(wd.name) + '.']);
+      else if (!dWins && dPrev.length >= 3) add(6, 'dfirst', ['First win for ' + esc(wd.name) + ', in its ' + ordinal(dPrev.length + 1) + ' game.', esc(wd.name) + ' finally wins, at game ' + (dPrev.length + 1) + '.']);
+      if (wd.ownerId && wd.ownerId !== ws.p && wPlayer && db.players[wd.ownerId] && !db.players[wd.ownerId].anon) add(5, 'borrow', [W + ' won with ' + esc(pName(wd.ownerId)) + '’s ' + esc(wd.name) + '.', 'A win on a borrowed deck: ' + W + ' piloting ' + esc(pName(wd.ownerId)) + '’s ' + esc(wd.name) + '.']);
+    }
+    g.seats.forEach(function (s, i) { var d = db.decks[s.d]; if (i !== w && d && !d.anon && !prev.some(function (x) { return x.seats.some(function (y) { return y.d === s.d; }); })) add(2, 'deb' + i, ['Debut for ' + esc(d.name) + '.', 'First outing for ' + esc(d.name) + '.']); });
+    var lv = g.seats.map(function (s) { return lvlOf(before, s.d); }), minLv = Math.min.apply(null, lv), maxLv = Math.max.apply(null, lv);
+    var named = function (i) { var d = db.decks[g.seats[i].d]; return d && !d.anon; }; // an unknown deck's level is only a guess
+    if (lv[w] === minLv && maxLv - minLv >= 0.5 && named(w)) add(6, 'weak', ['The lowest-rated deck at the table won: ' + esc(deckNm(ws.d)) + ' (' + E.labelFor(lv[w]) + ').', esc(deckNm(ws.d)) + ', the weakest deck on paper (' + E.labelFor(lv[w]) + '), took it.']);
+    var strong = lv.indexOf(maxLv); if (strong !== w && maxLv - minLv >= 0.5 && db.decks[g.seats[strong].d] && !db.decks[g.seats[strong].d].anon) add(3, 'strong', ['The strongest deck on paper, ' + esc(deckNm(g.seats[strong].d)) + ' (' + E.labelFor(maxLv) + '), didn’t win.']);
+    // rating moves
+    var moved = null, moves = {};
+    g.seats.forEach(function (s) { var a = after.deck[s.d], b = before.deck[s.d]; if (!a || !b || a.anon || moves[s.d] != null) return; moves[s.d] = a.mean - b.mean; if (E.labelFor(a.mean) !== E.labelFor(b.mean)) add(4, 'lab' + s.d, [esc(deckNm(s.d)) + ' moved from ' + E.labelFor(b.mean) + ' to ' + E.labelFor(a.mean) + '.', 'New label for ' + esc(deckNm(s.d)) + ': ' + E.labelFor(a.mean) + ' (was ' + E.labelFor(b.mean) + ').']); if (!moved || Math.abs(moves[s.d]) > Math.abs(moves[moved])) moved = s.d; });
+    if (moved && Math.abs(moves[moved]) >= 0.08) add(3, 'mv', ['Biggest mover: ' + esc(deckNm(moved)) + ' ' + (moves[moved] > 0 ? '+' : '−') + Math.abs(moves[moved]).toFixed(2) + '.', esc(deckNm(moved)) + ' moved most, ' + (moves[moved] > 0 ? 'up ' : 'down ') + Math.abs(moves[moved]).toFixed(2) + '.']);
+    // your milestones
+    var me = myId(); if (me && g.seats.some(function (s) { return s.p === me; })) { var c = prev.filter(function (x) { return x.seats.some(function (s) { return s.p === me; }); }).length + 1; if (c % 50 === 0) add(7, 'mile', ['Your ' + ordinal(c) + ' logged game.']); }
+    return out.sort(function (a, b) { return b.s - a.s; });
+  }
+
+  // ---------------------------------------------------------------- one game page (new, viewing and editing)
+  // A new game works on `draft` (the Log tab); a saved game on `ed`, a working copy of it that is written back
+  // (with Undo) after every change. Both use the same seat picker, First & mulligans page and Felt page.
+  var ed = null;
+  function findGame(id) { return db.games.find(function (x) { return x.id === id; }); }
+  function toDraft(g) {
+    var feels = {}, est = {};
+    (g.feels || []).forEach(function (f) { if (f.feel != null) { feels[f.d] = f.feel; est[f.d] = f.est; } });
+    return { editId: g.id, date: g.date, winner: g.winner, note: g.note || '', feels: feels, est: est, rev: db.rev, seats: g.seats.map(function (s) {
+      var pl = db.players[s.p], dk = db.decks[s.d];
+      var o = { p: pl && pl.anon ? 'guest' : s.p, d: dk && dk.anon ? { anonSeed: dk.seed, keep: true } : s.d, origP: s.p, origD: s.d };
+      if (s.first) o.first = true; if (s.mull) o.mull = s.mull; if (s.closeKeep) o.closeKeep = true; if (s.closeShip) o.closeShip = true; return o;
+    }) };
+  }
+  function ctxGid() { return route.name === 'game' ? route.id : route.gid; }
+  function cur() {
+    var gid = ctxGid();
+    if (gid) { var g = findGame(gid); if (!g) return null; if (!ed || ed.editId !== g.id || ed.rev !== db.rev) ed = toDraft(g); return ed; }
+    return route.name === 'log' || route.name === 'luck' || route.name === 'felt' ? draft : null;
+  }
+  // turn working seats into stored seats, creating guest players / unknown decks where needed
+  function buildSeats(w) {
+    return w.seats.map(function (s) {
+      var p = s.p, d = s.d;
+      if (w.editId && p === 'guest' && s.origP && db.players[s.origP] && db.players[s.origP].anon) p = s.origP;
+      else if (!p || p === 'guest') { p = uid(); db.players[p] = { id: p, name: 'Guest', anon: true, created: Date.now() }; }
+      if (w.editId && d && typeof d === 'object' && d.keep && s.origD && db.decks[s.origD] && db.decks[s.origD].anon) d = s.origD;
+      else if (!d) { var id0 = uid(); db.decks[id0] = { id: id0, name: 'Unknown deck', ownerId: p, anon: true, autoSeed: true, seed: 3.5, updates: [], created: Date.now() }; d = id0; }
+      else if (typeof d === 'object') { var id = uid(); db.decks[id] = { id: id, name: 'Unknown deck', ownerId: p, anon: true, seed: d.anonSeed, updates: [], created: Date.now() }; d = id; }
+      var out = { p: p, d: d }; if (s.first) out.first = true; if (s.mull > 0) out.mull = s.mull; if (s.closeKeep) out.closeKeep = true; if (s.closeShip && s.mull > 0) out.closeShip = true; return out;
+    });
+  }
+  // the deck's rating when a tap is first made is what the tap compares against; later changes keep it
+  function buildFeels(w, seats, keepEst) {
+    var res = null;
+    return Object.keys(w.feels || {}).filter(function (d) { return w.feels[d] != null && seats.some(function (st) { return st.d === d; }); }).map(function (d) {
+      var e = keepEst && keepEst[d];
+      if (e == null) { res = res || F(); e = res.deck[d] ? res.deck[d].mean : db.decks[d].seed; }
+      return { d: d, est: e, feel: w.feels[d] };
+    });
+  }
+  function commitEdit(w, msg) {
+    var g = findGame(w.editId); if (!g) return;
+    var snap = JSON.stringify({ g: g, players: db.players, decks: db.decks }), was = JSON.stringify([g.date, g.seats, g.winner, g.feels || [], g.note || '']);
+    var seats = buildSeats(w);
+    var feels = buildFeels(w, seats, w.est);
+    g.date = w.date || g.date; g.seats = seats; g.winner = w.winner; g.feels = feels;
+    var nt = (w.note || '').trim(); if (nt) g.note = nt; else delete g.note;
+    pruneGuestsIn(db); ed = null;
+    if (JSON.stringify([g.date, g.seats, g.winner, g.feels, g.note || '']) === was) return; // nothing really changed: keep the earlier Undo
+    save();
+    ui.edUndo = { id: g.id, snap: snap, msg: msg || 'Game updated' };
+  }
+  // after any change: a saved game is written straight away (with Undo); a new one is kept as a draft
+  function changed(w, msg) { if (!w) return; if (w.editId) commitEdit(w, msg); else { w.touched = true; persistDraft(); } }
+  function undoRow() {
+    var u = ui.edUndo; if (!u || u.id !== ctxGid()) return '';
+    return '<div class="undo-row"><span class="grow">' + esc(u.msg) + '. Ratings updated.</span><button class="btn sec small" data-act="edUndo">Undo</button></div>';
+  }
+  function feelWord(v) { return v > 0 ? 'stronger' : v < 0 ? 'weaker' : 'as expected'; }
+  function seatTags(s, w) {
+    var t = (s.first ? '<span class="pill">first</span>' : '') + ((s.mull || 0) > 0 ? '<span class="pill">' + (s.mull >= 3 ? '3+' : s.mull) + ' mull</span>' : '') +
+      (s.closeKeep ? '<span class="pill">close keep</span>' : '') + (s.closeShip ? '<span class="pill">close ship</span>' : '');
+    var dId = typeof s.d === 'string' ? s.d : null;
+    if (dId && w.feels && w.feels[dId] != null) t += '<span class="pill">felt ' + feelWord(w.feels[dId]) + '</span>';
+    return t;
+  }
+  function seatCard(i, art, name, deck, tags, pct, won, extra) {
+    return '<div class="card seatcard' + (won ? ' winner-card on' : '') + '"><button class="seat-main" data-act="seatOpen" data-i="' + i + '"><div class="row">' + art +
+      '<div class="grow"><div class="name">' + name + '</div><div class="sub">' + deck + '</div>' + (tags ? '<div class="tags">' + tags + '</div>' : '') + (extra || '') + '</div></div></button>' +
+      '<button class="trophy' + (won ? ' on' : '') + '" data-act="win" data-i="' + i + '" aria-label="' + (won ? 'Winner' : 'Set as winner') + '"><b class="pct">' + (pct == null ? '' : Math.round(pct * 100) + '%') + '</b><span class="cup">🏆</span></button></div>';
+  }
+  function luckSummary(w) {
+    var f = w.seats.findIndex(function (s) { return s.first; });
+    var ms = w.seats.map(function (s, i) { return s.mull ? esc(seatTitle(s, i)) + ' ' + (s.mull >= 3 ? '3+' : s.mull) : null; }).filter(Boolean);
+    return (f >= 0 ? esc(seatTitle(w.seats[f], f)) + ' first' : 'First not set') + ' · ' + (ms.length ? 'mulligans: ' + ms.join(', ') : 'no mulligans');
+  }
+  function feelItems(w) {
+    var res = F(), th = S().feelThreshold, seen = {};
+    return w.seats.map(function (s) { return s.d; }).filter(function (d) {
+      if (typeof d !== 'string' || seen[d]) return false; seen[d] = 1;
+      var dk = db.decks[d], r = res.deck[d];
+      return dk && !dk.anon && ((w.feels && w.feels[d] != null) || !r || r.sd > th);
+    });
+  }
+  function feltSummary(w) {
+    var set = Object.keys(w.feels || {}).filter(function (d) { return w.feels[d] != null && db.decks[d]; });
+    if (set.length) return set.map(function (d) { return esc(db.decks[d].name) + ' ' + feelWord(w.feels[d]); }).join(' · ');
+    var n = feelItems(w).length;
+    return n ? 'Optional · ' + n + (n === 1 ? ' deck' : ' decks') + ' still uncertain' : 'No decks need it';
+  }
+  function subRows(w, gid) {
+    var a = gid ? ' data-gid="' + gid + '"' : '';
+    return '<button class="card navrow" data-act="sub" data-name="luck"' + a + '><div class="grow"><div class="name">First &amp; mulligans</div><div class="sub">' + luckSummary(w) + '</div></div><span class="chev">›</span></button>' +
+      (S().askFeel ? '<button class="card navrow" data-act="sub" data-name="felt"' + a + '><div class="grow"><div class="name">How the decks felt</div><div class="sub">' + feltSummary(w) + '</div></div><span class="chev">›</span></button>' : '');
+  }
   V.game = function () {
-    var g = db.games.find(function (x) { return x.id === route.id; }); if (!g) return notFound();
-    var cf = chronoFits(g), after = cf.after, before = cf.before;
+    var g = findGame(route.id); if (!g) return notFound();
+    var w = cur(), cf = chronoFits(g), after = cf.after, before = cf.before;
     var pr = E.predict(before, db, g.seats, before.seeds);
-    var rows = g.seats.map(function (s, i) {
+    var cards = g.seats.map(function (s, i) {
       var won = i === g.winner, dk = db.decks[s.d], pl = db.players[s.p];
       var db0 = before.deck[s.d], da = after.deck[s.d], pb = before.player[s.p], pa = after.player[s.p];
-      var deckLine = dk && !dk.anon && db0 && da ? E.labelFor(da.mean) + ' \u00b7 ' + db0.mean.toFixed(2) + ' \u2192 ' + da.mean.toFixed(2) + ' ' + fmtDelta(da.mean, db0.mean) : (dk ? 'not rated (' + (dk.autoSeed || dk.needsSeed ? 'assumed table level ' : 'estimate ') + E.labelFor(after.seeds[s.d]) + ')' : '');
-      var skillLine = pl && !pl.anon && pb && pa ? 'skill ' + sgn(pb.skill) + ' \u2192 ' + sgn(pa.skill) + ' ' + fmtDelta(pa.skill, pb.skill) : '';
-      var tags = (s.first ? '<span class="pill">went first</span>' : '') + ((s.mull || 0) > 0 ? '<span class="pill">' + s.mull + (s.mull === 1 ? ' mulligan' : ' mulligans') + '</span>' : '') +
-        (s.closeKeep ? '<span class="pill">close keep</span>' : '') + (s.closeShip ? '<span class="pill">close ship</span>' : '');
-      return '<div class="card' + (won ? ' winner-card on' : '') + '"><div class="row">' + deckArt(db.decks[s.d]) + '<div class="grow"><div class="name">' + (won ? '\ud83c\udfc6 ' : '') + pLink(s.p) + tags + '</div><div class="sub">' + dLink(s.d) + '</div>' +
-        '<div class="small" style="margin-top:6px">' + deckLine + '</div>' + (skillLine ? '<div class="small muted">' + skillLine + '</div>' : '') + '</div>' +
-        '<div class="rate"><b class="pct" style="font-size:18px">' + Math.round(pr[i] * 100) + '%</b><span>pre-game</span></div></div></div>';
+      var deckLine = dk && !dk.anon && db0 && da ? E.labelFor(da.mean) + ' · ' + db0.mean.toFixed(2) + ' → ' + da.mean.toFixed(2) + ' ' + fmtDelta(da.mean, db0.mean) : (dk ? 'not rated (' + (dk.autoSeed || dk.needsSeed ? 'assumed table level ' : 'estimate ') + E.labelFor(after.seeds[s.d]) + ')' : '');
+      var skillLine = pl && !pl.anon && pb && pa ? 'skill ' + sgn(pb.skill) + ' → ' + sgn(pa.skill) + ' ' + fmtDelta(pa.skill, pb.skill) : '';
+      var extra = '<div class="small" style="margin-top:6px">' + deckLine + '</div>' + (skillLine ? '<div class="small muted">' + skillLine + '</div>' : '');
+      return seatCard(i, deckArt(dk), esc(seatTitle(w.seats[i] || { p: s.p }, i)), esc(dk ? (dk.anon ? 'Unknown deck' : dk.name) : '?'), seatTags(w.seats[i] || s, w), pr[i], won, extra);
     }).join('');
-    var feels = (g.feels || []).filter(function (f) { return f.feel; }).map(function (f) { return dLink(f.d) + ': ' + (f.feel > 0 ? 'felt stronger' : 'felt weaker'); }).join(' \u00b7 ');
-    var surprise = pr[g.winner] < 0.2 ? 'An upset: the winner had only a ' + Math.round(pr[g.winner] * 100) + '% chance going in.' : pr[g.winner] > 0.5 ? 'As expected: the winner was favourite at ' + Math.round(pr[g.winner] * 100) + '%.' : '';
-    return { title: 'Game', back: true, body:
-      '<div class="muted small">' + esc(g.date) + (g.note ? ' \u00b7 ' + esc(g.note) : '') + ' \u00b7 ' + g.seats.length + ' players</div>' +
-      (surprise ? '<p class="small">' + surprise + '</p>' : '') +
-      '<p class="small muted">Each rating going into this game \u2192 after it, as the app rated them at the time (later games don\u2019t count), matching the history charts. Percentages are the chances it gave before the game' + (g.seats.some(function (s) { return s.first || s.mull >= 2; }) ? ', allowing for who went first and mulligans' : '') + '.</p>' +
-      rows + (feels ? '<p class="small muted">Taps: ' + feels + '</p>' : '') +
-      '<label>Date</label><input type="date" data-game-date="' + g.id + '" value="' + esc(g.date) + '">' +
-      '<button class="btn" data-act="editGame" data-id="' + g.id + '">Edit players, decks or winner</button>' +
+    var story = gameStory(g, before, after).slice(0, 3);
+    return { title: 'Game', back: true, body: undoRow() +
+      '<div class="row date-row"><span class="muted small grow">' + g.seats.length + ' players · <a class="lnk" data-act="open" data-name="day" data-date="' + esc(g.date) + '">see that day</a></span><input type="date" data-game-date="' + g.id + '" value="' + esc(g.date) + '"></div>' +
+      (story.length ? '<div class="card story">' + story.map(function (c) { return '<div class="story-item">' + c.t + '</div>'; }).join('') + '</div>' : '') +
+      '<p class="small muted">Tap a seat to change its player or deck, or 🏆 to change the winner; changes save straight away. Ratings show going into this game → after it, as rated at the time. Percentages are the pre-game chances.</p>' +
+      cards + (g.seats.length < 6 ? '<button class="btn sec" data-act="addSeat">Add a seat</button>' : '') + subRows(w, g.id) +
+      '<label>Notes</label><textarea data-game-note="' + g.id + '" rows="2" placeholder="Anything worth remembering about this game">' + esc(g.note || '') + '</textarea>' +
       '<button class="btn danger" data-act="delGame" data-id="' + g.id + '" data-back="1">Delete game</button>' };
   };
 
@@ -954,26 +1114,20 @@
   V.log = function () {
     if (!draft) startLog();
     // a new game's date follows today unless you picked one, so a draft left open for days doesn't keep its old date
-    if (!draft.editId && !draft.dateSet) draft.date = today();
-    if (draft.step === 2) return logWinner();
-    var hasLast = db.games.length > 0;
-    var seats = draft.seats.map(function (s, i) {
-      var pl = seatLabelP(s), dk = seatLabelD(s);
-      return '<div class="card seat"><div class="t">Seat ' + (i + 1) + '</div>' +
-        (draft.seats.length > 2 ? '<button class="x" data-act="rmSeat" data-i="' + i + '" aria-label="Remove seat">×</button>' : '') +
-        '<button class="pick" data-act="pickP" data-i="' + i + '"><span>Player</span><span class="' + (pl ? 'v' : 'ph') + '">' + esc(pl || 'Guest') + '</span></button>' +
-        '<button class="pick" data-act="pickD" data-i="' + i + '"><span>Deck</span><span class="' + (dk ? 'v' : 'ph') + '">' + (typeof s.d === 'string' ? deckArt(db.decks[s.d], 'art-thumb sm') : '') + esc(dk || (s.p && s.p !== 'guest' ? 'Choose' : 'Unknown, table level')) + '</span></button></div>';
+    if (!draft.dateSet) draft.date = today();
+    var pr = draftPredict();
+    var cards = draft.seats.map(function (s, i) {
+      var dk = seatLabelD(s);
+      return seatCard(i, typeof s.d === 'string' ? deckArt(db.decks[s.d]) : '', esc(seatTitle(s, i)), dk ? esc(dk) : '<span class="muted">' + (s.p && s.p !== 'guest' ? 'Choose a deck' : 'Unknown deck (table level)') + '</span>', seatTags(s, draft), pr[i], draft.winner === i);
     }).join('');
-    var ready = draft.seats.length >= 2 && draft.seats.every(seatReady);
-    var resumed = !draft.editId && draft.started && draft.started !== today() ? '<div class="note">Continuing a game you started on ' + esc(draft.started) + '. Tap Start over below to begin a new one.</div>' : '';
-    return { title: draft.editId ? 'Edit game' : 'Log a game', back: !!draft.editId, body: resumed +
-      seats +
-      (draft.seats.length < 6 ? '<button class="btn sec" data-act="addSeat">Add a seat</button>' : '') +
+    var resumed = draft.started && draft.started !== today() ? '<div class="note">Continuing a game you started on ' + esc(draft.started) + '. Tap Start over below to begin a new one.</div>' : '';
+    return { title: 'Log a game', body: resumed +
+      '<div class="row date-row"><span class="muted small grow">Tap a seat to pick its player and deck, and 🏆 for the winner.</span><input type="date" data-dr="date" value="' + esc(draft.date) + '"></div>' +
+      cards + (draft.seats.length < 6 ? '<button class="btn sec" data-act="addSeat">Add a seat</button>' : '') + subRows(draft, null) +
+      '<label>Notes</label><textarea data-dr="note" rows="2" placeholder="Optional: anything worth remembering">' + esc(draft.note || '') + '</textarea>' +
       (myId() && draft.seats.some(function (s) { return s.p === myId(); }) && draft.seats.some(function (s) { return s.p !== myId() && (s.p || s.d); }) ? '<button class="btn sec" data-act="open" data-name="bring">Which of my decks fits this table?</button>' : '') +
-      '<label>Date</label><input type="date" data-dr="date" value="' + esc(draft.date) + '">' +
-      '<button class="btn" data-act="toWinner"' + (ready ? '' : ' disabled') + '>Next: who won?</button>' +
-      (draft.editId ? '' : '<button class="btn sec" data-act="startOver">Start over</button>') +
-      (ready ? '' : '<p class="muted small">Pick a player and deck for every seat (guests and unknown decks are fine). Remove empty seats with ×.</p>') };
+      '<button class="btn" data-act="saveGame"' + (draft.winner == null || draft.seats.length < 2 ? ' disabled' : '') + '>' + (draft.winner == null ? 'Tap 🏆 on the winner to save' : 'Save game') + '</button>' +
+      '<button class="btn sec" data-act="startOver">Start over</button>' };
   };
 
   function seatTitle(s, i) { var n = seatShowP(s); return n === 'Guest' ? 'Guest (seat ' + (i + 1) + ')' : n; }
@@ -1025,50 +1179,133 @@
       '<h2>The table</h2><div class="card small">' + others.map(function (o) { return '<div style="padding:3px 0"><b>' + esc(o.name) + '</b> <span class="muted">\u00b7 ' + esc(o.src) + (mode === 'win' && o.skill ? ' \u00b7 skill ' + sgn(o.skill) : '') + '</span></div>'; }).join('') +
       '<div class="muted" style="margin-top:6px">Pick opponents\u2019 decks on the previous screen if you know them; otherwise their usual level or the average of their decks is used.</div></div>' };
   };
-  function logWinner() {
-    var pr = draftPredict(), anyFirst = draft.seats.some(function (s) { return s.first; });
-    var cards = draft.seats.map(function (s, i) {
-      var tags = (s.first ? '<span class="pill">went first</span>' : '') + ((s.mull || 0) > 0 ? '<span class="pill">' + (s.mull >= 3 ? '3+' : s.mull) + ' mull</span>' : '');
-      return '<button class="card winner-card' + (draft.winner === i ? ' on' : '') + '" data-act="win" data-i="' + i + '"><div class="row">' + (typeof s.d === 'string' ? deckArt(db.decks[s.d]) : '') + '<div class="grow"><div class="name">' + esc(seatTitle(s, i)) + tags + '</div><div class="sub">' + esc(seatShowD(s)) + '</div></div><div class="pct">' + Math.round(pr[i] * 100) + '%</div></div></button>';
-    }).join('');
-    var first = '<div class="chips">' + draft.seats.map(function (s, i) { return '<button class="chip' + (s.first ? ' on' : '') + '" data-act="setFirst" data-i="' + i + '">' + esc(seatTitle(s, i)) + '</button>'; }).join('') +
+  V.luck = function () {
+    var w = cur(); if (!w) return notFound();
+    var anyFirst = w.seats.some(function (s) { return s.first; });
+    var first = '<div class="chips">' + w.seats.map(function (s, i) { return '<button class="chip' + (s.first ? ' on' : '') + '" data-act="setFirst" data-i="' + i + '">' + esc(seatTitle(s, i)) + '</button>'; }).join('') +
       '<button class="chip' + (anyFirst ? '' : ' on') + '" data-act="setFirst" data-i="-1">Not sure</button></div>';
-    var mull = '<div class="card">' + draft.seats.map(function (s, i) {
+    var mull = '<div class="card">' + w.seats.map(function (s, i) {
       var m = Math.min(s.mull || 0, 3);
       var close = s.p && s.p === myId() ? '<div class="chips close-row"><span class="small muted">Close call:</span>' +
         '<button class="chip' + (s.closeKeep ? ' on' : '') + '" data-act="setClose" data-i="' + i + '" data-v="closeKeep">Keep</button>' +
         (m > 0 ? '<button class="chip' + (s.closeShip ? ' on' : '') + '" data-act="setClose" data-i="' + i + '" data-v="closeShip">Ship</button>' : '') + '</div>' : '';
       return '<div class="mullrow"><span class="grow">' + esc(seatTitle(s, i)) + '</span><div class="seg mini">' + [0, 1, 2, 3].map(function (v) { return '<button class="' + (m === v ? 'on' : '') + '" data-act="setMull" data-i="' + i + '" data-v="' + v + '">' + (v === 3 ? '3+' : v) + '</button>'; }).join('') + '</div></div>' + close;
     }).join('') + '</div>';
-    return { title: 'Result', back: true, body:
-      '<h2>Who won?</h2><p class="muted small">Percentages are the app\u2019s pre-game win chances, including who went first and mulligans once you set them. Tap the winner.</p>' + cards +
+    return { title: 'First & mulligans', back: true, body: undoRow() +
       '<h2>Who went first?</h2>' + first +
       '<h2>Mulligans</h2>' + mull +
-      '<p class="small muted">' + ({ decks: 'Two or more mulligans count as bad luck for the deck, so it takes less of the blame for a loss. Players keep their own mulligan habits in their skill.', both: 'Two or more mulligans count as bad luck, so that seat\u2019s deck and player take less of the blame for a loss.', off: 'Mulligans are recorded but not used for ratings (More \u2192 Luck and table size).' })[E.settingsOf(db).mullMode] + '</p>' +
-      '<button class="btn" data-act="saveGame"' + (draft.winner == null ? ' disabled' : '') + '>Save game</button>' };
-  }
-
-  V.feel = function () {
-    var res = F();
-    var rows = route.items.map(function (id) {
-      var r = res.deck[id], sel = feelSel[id];
-      return '<div class="card"><div class="row"><div class="grow"><div class="name">' + esc(db.decks[id].name) + '</div><div class="sub">' + esc(pName(db.decks[id].ownerId)) + '</div></div><div class="rate"><b>' + E.labelFor(r.mean) + '</b><span>±' + r.sd.toFixed(1) + '</span></div></div>' +
+      '<p class="small muted">Close call: tick when a keep or ship that cost a card (after your free mulligan) was a near thing. Stats compares how they went.</p>' +
+      '<p class="small muted">' + ({ decks: 'Two or more mulligans count as bad luck for the deck, beyond what its pilots usually manage. Players keep their own mulligan habits in their skill.', both: 'Two or more mulligans count as bad luck, so that seat’s deck and player take less of the blame for a loss.', off: 'Mulligans are recorded but not used for ratings (More → Luck and table size).' })[E.settingsOf(db).mullMode] + '</p>' +
+      '<button class="btn" data-act="back">Done</button>' };
+  };
+  V.felt = function () {
+    var w = cur(); if (!w) return notFound();
+    var res = F(), items = feelItems(w);
+    var rows = items.map(function (id) {
+      var r = res.deck[id], sel = w.feels ? w.feels[id] : null, pilot = w.seats.find(function (s) { return s.d === id; });
+      return '<div class="card"><div class="row">' + deckArt(db.decks[id]) + '<div class="grow"><div class="name">' + esc(db.decks[id].name) + '</div><div class="sub">' + esc(pilot ? seatShowP(pilot) : pName(db.decks[id].ownerId)) + '</div></div>' +
+        (r ? '<div class="rate"><b>' + E.labelFor(r.mean) + '</b><span>±' + r.sd.toFixed(1) + '</span></div>' : '') + '</div>' +
         '<div class="feelrow">' + [[-1, 'Weaker'], [0, 'As expected'], [1, 'Stronger']].map(function (o) { return '<button class="' + (sel === o[0] ? 'on' : '') + '" data-act="feelSet" data-d="' + id + '" data-v="' + o[0] + '">' + o[1] + '</button>'; }).join('') + '</div></div>';
     }).join('');
-    return { title: 'Game saved', body:
-      '<p class="muted">Optional: how did these decks feel compared with their rating? Only decks you pilot, or that have turned up a few times and are still uncertain, are listed. A tap counts as a light nudge.</p>' + rows +
-      '<button class="btn" data-act="feelDone">Done</button>' };
+    return { title: 'How the decks felt', back: true, body: undoRow() +
+      '<p class="muted small">Optional: how each deck played compared with its rating. Go by how it played, not who won. A tap counts as a light nudge (about one game’s worth); tap again to clear. Decks are listed while their rating is still uncertain.</p>' +
+      (rows || '<div class="empty">No decks here need it: unknown decks can’t be rated, and the rest are already pinned down.</div>') +
+      '<button class="btn" data-act="back">Done</button>' };
   };
 
-  V.history = function () {
-    var res = F();
-    var list = db.games.slice().sort(function (a, b) { return gkey(a) < gkey(b) ? 1 : -1; })
-      .filter(function (g) { return matches('history', g.date + ' ' + g.seats.map(function (s) { return pName(s.p) + ' ' + dName(s.d); }).join(' ')); });
-    var h = list.map(function (g) {
-      return '<button class="card hist" data-act="open" data-name="game" data-id="' + g.id + '"><div class="row"><div class="grow muted small">' + esc(g.date) + '</div><span class="muted small">' + g.seats.length + 'p \u203a</span></div>' +
-        g.seats.map(function (s, i) { return '<div class="' + (i === g.winner ? 'w' : '') + '">' + (i === g.winner ? '\ud83c\udfc6 ' : '') + pLink(s.p) + ' <span class="muted">\u2013 ' + dLink(s.d) + '</span></div>'; }).join('') + '</button>';
-    }).join('');
-    return { title: 'History', body: searchBox('history', 'Search by player, deck or date') + (h || '<div class="empty">No games match.</div>') };
+  // ---------------------------------------------------------------- history: games grouped by day, with filters
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function fmtDay(iso) { var d = new Date(iso + 'T12:00:00Z'); if (isNaN(d)) return esc(iso); return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + ' ' + d.getUTCFullYear(); }
+  function histCard(g, label) {
+    return '<button class="card hist" data-act="open" data-name="game" data-id="' + g.id + '"><div class="row"><div class="grow muted small">' + (label || esc(g.date)) + '</div><span class="muted small">' + g.seats.length + 'p ›</span></div>' +
+      g.seats.map(function (s, i) { return '<div class="' + (i === g.winner ? 'w' : '') + '">' + (i === g.winner ? '🏆 ' : '') + pLink(s.p) + ' <span class="muted">– ' + dLink(s.d) + '</span></div>'; }).join('') +
+      (g.note && !/^Playgroup #\d+( \d\d:\d\d)?$/.test(g.note) ? '<div class="small muted note-line">“' + esc(g.note) + '”</div>' : '') + '</button>';
+  }
+  function blankHF(p, d) { return { who: 'all', p: p || '', d: d || '', n: '', r: '' }; }
+  // History's filters, or those of a player's or deck's games page (which start filtered to them)
+  function hfOf() { return route.name === 'games' ? route.f : (ui.hf || (ui.hf = blankHF())); }
+  var nthCache = { rev: -1, m: {} };
+  function nthOfDay() { if (nthCache.rev !== db.rev) { var m = {}, c = {}; gamesInOrder().forEach(function (g) { c[g.date] = (c[g.date] || 0) + 1; m[g.id] = c[g.date]; }); nthCache = { rev: db.rev, m: m }; } return nthCache.m; }
+  // a few of the latest games as full cards, for a player's or deck's page
+  function recentCards(test, n) { var nth = nthOfDay(); return gamesInOrder().filter(test).slice(-n).reverse().map(function (g) { return histCard(g, fmtDay(g.date) + ' \u00b7 game ' + nth[g.id]); }).join(''); }
+  V.history = function () { return { title: 'History', body: historyBody(hfOf(), 'history') }; };
+  V.games = function () { return { title: esc(route.title || 'Games'), back: true, body: historyBody(route.f, 'games') }; };
+  function historyBody(f, skey) {
+    var me = myId(), nth = nthOfDay();
+    var all = gamesInOrder().slice().reverse(), byDay = {};
+    all.forEach(function (g) {
+      var o = byDay[g.date] = byDay[g.date] || { n: 0, w: 0, l: 0 }; o.n++;
+      var mi = g.seats.findIndex(function (s) { return s.p === me; }); if (mi >= 0) { if (g.winner === mi) o.w++; else o.l++; }
+    });
+    var list = all.filter(function (g) {
+      var mi = me ? g.seats.findIndex(function (s) { return s.p === me; }) : -1, n = g.seats.length;
+      if (f.who === 'mine' && mi < 0) return false;
+      if (f.p && !g.seats.some(function (s) { return s.p === f.p; })) return false;
+      if (f.d && !g.seats.some(function (s) { return s.d === f.d; })) return false;
+      if (f.n && (f.n === '5' ? n < 5 : n !== +f.n)) return false;
+      if (f.r && (mi < 0 || (f.r === 'won') !== (g.winner === mi))) return false;
+      return matches(skey, g.date + ' ' + fmtDay(g.date) + ' ' + (g.note || '') + ' ' + g.seats.map(function (s) { return pName(s.p) + ' ' + dName(s.d); }).join(' '));
+    });
+    var seenP = {}, seenD = {};
+    all.forEach(function (g) { g.seats.forEach(function (s) { var p = db.players[s.p], d = db.decks[s.d]; if (p && !p.anon) seenP[s.p] = p.name; if (d && !d.anon) seenD[s.d] = d.name; }); });
+    var opts = function (map, cur, any) { return '<option value="">' + any + '</option>' + Object.keys(map).sort(function (a, b) { return map[a].localeCompare(map[b]); }).map(function (k) { return '<option value="' + esc(k) + '"' + (cur === k ? ' selected' : '') + '>' + esc(map[k]) + '</option>'; }).join(''); };
+    var sel = function (k, html) { return '<select data-hf="' + k + '"' + (f[k] ? ' class="on"' : '') + '>' + html + '</select>'; };
+    var base = f.base || {}, moved = f.p !== (base.p || '') || f.d !== (base.d || '');
+    var active = f.who === 'mine' || moved || f.n || f.r || (ui.search && ui.search[skey]), open = f.open || moved || f.n || f.r;
+    var filters = '<div class="row" style="gap:8px">' + (me ? '<div class="seg grow" style="margin:0"><button class="' + (f.who !== 'mine' ? 'on' : '') + '" data-act="hfWho" data-v="all">All games</button><button class="' + (f.who === 'mine' ? 'on' : '') + '" data-act="hfWho" data-v="mine">Mine</button></div>' : '<span class="grow"></span>') +
+      '<button class="chip' + (open ? ' on' : '') + '" data-act="hfOpen">Filters' + ((f.p ? 1 : 0) + (f.d ? 1 : 0) + (f.n ? 1 : 0) + (f.r ? 1 : 0) ? ' (' + ((f.p ? 1 : 0) + (f.d ? 1 : 0) + (f.n ? 1 : 0) + (f.r ? 1 : 0)) + ')' : '') + '</button></div>' +
+      (!open ? '' : '<div class="filters">' + sel('p', opts(seenP, f.p, 'Any player')) + sel('d', opts(seenD, f.d, 'Any deck')) +
+      sel('n', ['', '2', '3', '4', '5'].map(function (v) { return '<option value="' + v + '"' + (f.n === v ? ' selected' : '') + '>' + (v ? (v === '5' ? '5+' : v) + ' players' : 'Any size') + '</option>'; }).join('')) +
+      (me ? sel('r', [['', 'Any result'], ['won', 'I won'], ['lost', 'I lost']].map(function (o) { return '<option value="' + o[0] + '"' + (f.r === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('')) : '') + '</div>') +
+      (active ? '<div class="row small" style="margin:2px 0 8px"><span class="grow muted">' + list.length + (list.length === 1 ? ' game' : ' games') + '</span><button class="lnk" data-act="hfClear">Clear filters</button></div>' : '');
+    var h = '', day = null;
+    list.forEach(function (g) {
+      if (g.date !== day) {
+        day = g.date; var o = byDay[day];
+        h += '<button class="day-head" data-act="open" data-name="day" data-date="' + esc(day) + '"><span class="grow"><b>' + fmtDay(day) + '</b><span class="muted small"> · ' + o.n + (o.n === 1 ? ' game' : ' games') + '</span></span>' +
+          (o.w + o.l ? '<span class="small rec">you ' + o.w + '–' + o.l + '</span>' : '') + '<span class="chev">›</span></button>';
+      }
+      h += histCard(g, 'Game ' + nth[g.id]);
+    });
+    return searchBox(skey, 'Search players, decks, notes or dates') + filters + (h || '<div class="empty">No games match.</div>');
+  }
+
+  // a day: everyone's results, your record and rating moves, and the day's highlights
+  var dayCache = { k: null };
+  function dayFits(date) {
+    var key = date + '|' + db.rev; if (dayCache.k === key) return dayCache.v;
+    var order = gamesInOrder(), idx = []; order.forEach(function (g, i) { if (g.date === date) idx.push(i); });
+    if (!idx.length) return null;
+    var full = F(), mk = function (games) { return E.fit({ settings: db.settings, players: db.players, decks: db.decks, games: games }, full, { quick: true }); };
+    var fits = [mk(order.slice(0, idx[0]))]; idx.forEach(function (i) { fits.push(mk(order.slice(0, i + 1))); });
+    dayCache = { k: key, v: { games: idx.map(function (i) { return order[i]; }), fits: fits } };
+    return dayCache.v;
+  }
+  V.day = function () {
+    var df = dayFits(route.date); if (!df) return notFound();
+    var me = myId(), gs = df.games, F0 = df.fits[0], F1 = df.fits[gs.length];
+    var exp = 0, wins = 0, played = 0, story = [], decks = {}, tally = {}, dorder = [];
+    gs.forEach(function (g, j) {
+      var b = df.fits[j], a = df.fits[j + 1], pr = E.predict(b, db, g.seats, b.seeds), mi = me ? g.seats.findIndex(function (s) { return s.p === me; }) : -1;
+      if (mi >= 0) { played++; exp += pr[mi]; if (g.winner === mi) wins++; var d = g.seats[mi].d; if (!decks[d]) { decks[d] = { g: 0, w: 0 }; dorder.push(d); } decks[d].g++; if (g.winner === mi) decks[d].w++; }
+      g.seats.forEach(function (s, i) { var k = db.players[s.p] && !db.players[s.p].anon ? s.p : 'guest'; tally[k] = tally[k] || { g: 0, w: 0 }; tally[k].g++; if (i === g.winner) tally[k].w++; });
+      gameStory(g, b, a).slice(0, 3).forEach(function (c) { story.push({ s: c.s, k: c.k, t: c.t, g: g, j: j }); });
+    });
+    story.sort(function (x, y) { return y.s - x.s; });
+    var per = {}, kinds = {}, hl = story.filter(function (c) { if (kinds[c.k]) return false; per[c.g.id] = (per[c.g.id] || 0) + 1; if (per[c.g.id] > 2) return false; kinds[c.k] = 1; return true; }).slice(0, 5); // one of each kind, at most two per game
+    var you = '';
+    if (played) {
+      var sb = F0.player[me], sa = F1.player[me];
+      you = '<h2>You</h2><div class="card"><div class="row"><div class="grow"><div class="name">' + wins + '–' + (played - wins) + '</div><div class="sub">expected about ' + exp.toFixed(1) + ' ' + (exp.toFixed(1) === '1.0' ? 'win' : 'wins') + ' from ' + played + (played === 1 ? ' game' : ' games') + '</div></div>' +
+        (sb && sa ? '<div class="rate"><b>' + sgn(sa.skill) + '</b><span>skill ' + fmtDelta(sa.skill, sb.skill) + '</span></div>' : '') + '</div>' +
+        dorder.map(function (d) { var b0 = F0.deck[d], a0 = F1.deck[d], x = decks[d]; return '<div class="row small day-deck">' + deckArt(db.decks[d], 'art-thumb sm') + '<span class="grow">' + dLink(d) + ' <span class="muted">' + x.w + '–' + (x.g - x.w) + '</span></span>' + (b0 && a0 && !a0.anon ? '<span>' + b0.mean.toFixed(2) + ' → ' + a0.mean.toFixed(2) + ' ' + fmtDelta(a0.mean, b0.mean) + '</span>' : '') + '</div>'; }).join('') + '</div>';
+    }
+    var wl = Object.keys(tally).sort(function (a, b) { return tally[b].w - tally[a].w || tally[b].g - tally[a].g; }).map(function (k) { return '<div class="row small" style="padding:3px 0"><span class="grow">' + (k === 'guest' ? 'Guests' : pLink(k)) + '</span><span>' + tally[k].w + ' of ' + tally[k].g + '</span></div>'; }).join('');
+    return { title: fmtDay(route.date), back: true, body:
+      you +
+      (hl.length ? '<h2>Highlights</h2><div class="card story">' + hl.map(function (c) { return '<a class="story-item" data-act="open" data-name="game" data-id="' + c.g.id + '"><span class="muted small">Game ' + (c.j + 1) + '</span> ' + c.t + '</a>'; }).join('') + '</div>' : '') +
+      '<h2>Wins</h2><div class="card">' + wl + '</div>' +
+      '<h2>Games</h2>' + gs.map(function (g, j) { return histCard(g, 'Game ' + (j + 1)); }).join('') };
   };
 
   function importInput() { return '<input type="file" id="imp" accept="application/json,.json" style="display:none">'; }
@@ -1095,8 +1332,8 @@
       '<p class="small muted">In 4- and 5-player pods the leader gets stopped more often, so gaps between seats count for less there than in 3-player pods. The app learns by how much, in the background, after every few new big-pod games.</p>' +
       '<p class="small muted">When a game records who went first or who took two or more mulligans, the app learns how much each matters and takes it into account, so a deck that lost after a bad mulligan takes less of the blame. With \u201cDecks only\u201d a deck is not blamed for a bad opening hand, but each player\u2019s skill keeps their own mulligan habits, and a mulligan only shifts the odds by how far it differs from what is usual for that player. \u201cDecks and players\u201d forgives both; \u201cNothing\u201d ignores mulligans.</p>' +
       '<h2>Strength taps</h2>' +
-      '<div class="seg"><button class="' + (s.askFeel ? 'on' : '') + '" data-act="askFeel" data-v="1">Ask after games</button><button class="' + (!s.askFeel ? 'on' : '') + '" data-act="askFeel" data-v="0">Never ask</button></div>' +
-      num('feelThreshold', 'Only ask while uncertainty is above', 'Uncertainty in bracket steps. Higher means asking less often; once a deck is pinned down it stops being listed.') +
+      '<div class="seg"><button class="' + (s.askFeel ? 'on' : '') + '" data-act="askFeel" data-v="1">Show on games</button><button class="' + (!s.askFeel ? 'on' : '') + '" data-act="askFeel" data-v="0">Hide</button></div>' +
+      num('feelThreshold', 'Only list decks while uncertainty is above', 'Uncertainty in bracket steps. Higher means fewer decks listed; once a deck is pinned down it stops being listed (unless you already tapped it).') +
       statsEntry() + '<h2>Estimates</h2><button class="btn sec" data-act="open" data-name="review">Review deck estimates</button>' +
       '<h2>Backup</h2><p class="small muted">Every game is saved on this device automatically as you go. A backup is just a safety copy, worth exporting now and then.</p>' +
       '<p class="small muted">iPhone: add the app to your Home Screen first and only use that icon. Safari and the Home Screen app keep separate data.</p>' +
@@ -1147,51 +1384,60 @@
   }
   function sheetHtml() {
     if (!sheet) return '';
-    var body = '', i = sheet.seat, seat = draft && draft.seats[i];
-    if (sheet.type === 'player') {
-      if (sheet.adding) {
-        body = '<h3>New player</h3><input type="text" data-f="newName" data-autofocus value="' + esc(form.newName || '') + '" placeholder="Name" autocomplete="off">' + skillBlock() + deckLevelBlock() + '<button class="btn" data-act="newPlayerSave">Add and use</button>';
+    var cw0 = cur(), body = '', i = sheet.seat, seat = cw0 && cw0.seats[i];
+    if (sheet.type === 'seat') {
+      var stage = sheet.stage;
+      var cw = cur();
+      if (stage === 'player') {
+        if (sheet.adding) {
+          body = '<h3>New player</h3><input type="text" data-f="newName" data-autofocus value="' + esc(form.newName || '') + '" placeholder="Name" autocomplete="off">' + skillBlock() + deckLevelBlock() + '<button class="btn" data-act="newPlayerSave">Add and use</button>';
+        } else {
+          var used = {}; cw.seats.forEach(function (s, j) { if (j !== i && s.p) used[s.p] = 1; });
+          var lu = lastUsed();
+          var list = Object.keys(db.players).map(function (k) { return db.players[k]; }).filter(function (p) { return !p.anon && !p.retired && !used[p.id]; })
+            .sort(function (a, b) { return (lu.p[b.id] || 0) - (lu.p[a.id] || 0) || a.name.localeCompare(b.name); });
+          var ps = ui.sheetSort || 'recent';
+          if (ps === 'name') list.sort(function (a, b) { return a.name.localeCompare(b.name); });
+          if (ps === 'games') { var rp = F(); list.sort(function (a, b) { return rp.player[b.id].games - rp.player[a.id].games; }); }
+          list = list.filter(function (p) { return matches('sheetP', p.name); });
+          body = '<h3>Seat ' + (i + 1) + ': who is playing?</h3>' + searchBox('sheetP', 'Search players') + sheetSortChips() + list.map(function (p) { return '<button class="item' + (seat.p === p.id ? ' cur' : '') + '" data-act="usePlayer" data-id="' + p.id + '"><span>' + esc(p.name) + (p.id === myId() ? ' <span class="pill accent">you</span>' : '') + '</span></button>'; }).join('') +
+            '<button class="item' + (seat.p === 'guest' ? ' cur' : '') + '" data-act="usePlayer" data-id="guest"><span>Guest <span class="muted small">(not tracked)</span></span></button>' +
+            '<button class="item new" data-act="newPlayerOpen"><span>+ New player</span></button>' +
+            (cw.seats.length > 2 ? '<button class="item danger-item" data-act="rmSeat" data-i="' + i + '"><span>Remove this seat</span></button>' : '');
+        }
       } else {
-        var used = {}; draft.seats.forEach(function (s, j) { if (j !== i && s.p) used[s.p] = 1; });
-        var lu = lastUsed();
-        var list = Object.keys(db.players).map(function (k) { return db.players[k]; }).filter(function (p) { return !p.anon && !p.retired && !used[p.id]; })
-          .sort(function (a, b) { return (lu.p[b.id] || 0) - (lu.p[a.id] || 0) || a.name.localeCompare(b.name); });
-        var ps = ui.sheetSort || 'recent';
-        if (ps === 'name') list.sort(function (a, b) { return a.name.localeCompare(b.name); });
-        if (ps === 'games') { var rp = F(); list.sort(function (a, b) { return rp.player[b.id].games - rp.player[a.id].games; }); }
-        list = list.filter(function (p) { return matches('sheetP', p.name); });
-        body = '<h3>Who is playing?</h3>' + searchBox('sheetP', 'Search players') + sheetSortChips() + list.map(function (p) { return '<button class="item" data-act="usePlayer" data-id="' + p.id + '"><span>' + esc(p.name) + (p.id === myId() ? ' <span class="pill accent">you</span>' : '') + '</span></button>'; }).join('') +
-          '<button class="item" data-act="usePlayer" data-id="guest"><span>Guest <span class="muted small">(not tracked)</span></span></button>' +
-          '<button class="item new" data-act="newPlayerOpen"><span>+ New player</span></button>';
-      }
-    } else if (sheet.type === 'deck') {
-      var realP = seat && seat.p && seat.p !== 'guest';
-      if (sheet.mode === 'unknown') {
-        body = '<h3>Unknown deck</h3><p class="muted small">Just estimate how strong it is. It will not be rated, but it counts as an opponent.</p>' + seedChips() +
-          '<p class="small muted">Estimate: <b>' + E.labelFor(seedFromForm()) + '</b></p><button class="btn" data-act="useUnknown">Use this</button>';
-      } else if (sheet.mode === 'new') {
-        loadCommanders();
-        body = '<h3>New deck for ' + esc(pName(seat.p)) + '</h3><input type="text" data-f="newName" data-cmd="1" data-autofocus value="' + esc(form.newName || '') + '" placeholder="Commander or deck name" autocomplete="off">' + suggestBox('newName') +
-          seedBlock(null) + '<button class="btn" data-act="newDeckSave">Add and use</button>';
-      } else {
-        var usedD = {}; draft.seats.forEach(function (s, j) { if (j !== i && s.d && typeof s.d === 'string') usedD[s.d] = 1; });
-        var lu2 = lastUsed(), res = F();
-        var all = Object.keys(db.decks).map(function (k) { return db.decks[k]; }).filter(function (d) { return !d.anon && !d.retired && !usedD[d.id]; });
-        var mine = all.filter(function (d) { return realP && (d.ownerId === seat.p || lu2.pil[seat.p + '|' + d.id]); })
-          .sort(function (a, b) { return (lu2.pil[seat.p + '|' + b.id] || 0) - (lu2.pil[seat.p + '|' + a.id] || 0) || a.name.localeCompare(b.name); });
-        var others = all.filter(function (d) { return mine.indexOf(d) < 0; }).sort(function (a, b) { return a.name.localeCompare(b.name); });
-        var item = function (d) { return '<button class="item" data-act="useDeck" data-id="' + d.id + '"><span>' + deckArt(d, 'art-thumb sm') + esc(d.name) + (cmdrText(d) ? ' <span class="muted small">' + esc(cmdrText(d)) + '</span>' : '') + (d.ownerId && d.ownerId !== seat.p ? ' <span class="muted small">' + esc(pName(d.ownerId)) + '</span>' : '') + '</span><span class="muted small">' + E.labelFor(res.deck[d.id].mean) + '</span></button>'; };
-        var ds = ui.sheetSort || 'recent', q = ui.search && ui.search.sheetD;
-        if (ds === 'name') { mine.sort(function (a, b) { return a.name.localeCompare(b.name); }); }
-        if (ds === 'games') { mine.sort(function (a, b) { return res.deck[b.id].games - res.deck[a.id].games; }); others.sort(function (a, b) { return res.deck[b.id].games - res.deck[a.id].games; }); }
-        if (ds === 'recent') { others.sort(function (a, b) { return (lu2.d[b.id] || 0) - (lu2.d[a.id] || 0); }); }
-        mine = mine.filter(function (d) { return matches('sheetD', d.name + ' ' + (d.commander || '') + ' ' + (d.ownerId ? pName(d.ownerId) : '')); });
-        others = others.filter(function (d) { return matches('sheetD', d.name + ' ' + (d.commander || '') + ' ' + (d.ownerId ? pName(d.ownerId) : '')); });
-        if (q) sheet.showAll = true;
-        body = '<h3>Which deck?</h3>' + searchBox('sheetD', 'Search decks or owners') + sheetSortChips() + mine.map(item).join('') +
-          '<button class="item new" data-act="deckUnknown"><span>Unknown deck (just estimate)</span></button>' +
-          (realP ? '<button class="item new" data-act="deckNew"><span>+ New deck</span></button>' : '') +
-          (others.length ? (sheet.showAll || !mine.length ? '<h2>' + (mine.length ? 'Other decks' : 'Existing decks') + '</h2>' + others.map(item).join('') : '<button class="item" data-act="showAllDecks"><span class="muted">Show other decks (borrowed)…</span></button>') : '');
+        var realP = seat && seat.p && seat.p !== 'guest';
+        var top = '<div class="row seat-who"><span class="grow"><span class="muted small">Seat ' + (i + 1) + ' · player</span><br><b>' + esc(seatShowP(seat)) + '</b>' +
+          (realP && cw.editId ? ' <a class="lnk small" data-act="open" data-name="player" data-id="' + esc(seat.p) + '">view</a>' : '') + '</span><button class="btn sec small" data-act="seatStage" data-v="player">Change</button></div>';
+        if (sheet.mode === 'unknown') {
+          body = '<h3>Unknown deck</h3><p class="muted small">Just estimate how strong it is. It will not be rated, but it counts as an opponent.</p>' + seedChips() +
+            '<p class="small muted">Estimate: <b>' + E.labelFor(seedFromForm()) + '</b></p><button class="btn" data-act="useUnknown">Use this</button>';
+        } else if (sheet.mode === 'new') {
+          loadCommanders();
+          body = '<h3>New deck for ' + esc(pName(seat.p)) + '</h3><input type="text" data-f="newName" data-cmd="1" data-autofocus value="' + esc(form.newName || '') + '" placeholder="Commander or deck name" autocomplete="off">' + suggestBox('newName') +
+            seedBlock(null) + '<button class="btn" data-act="newDeckSave">Add and use</button>';
+        } else {
+          var usedD = {}; cw.seats.forEach(function (s, j) { if (j !== i && s.d && typeof s.d === 'string') usedD[s.d] = 1; });
+          var lu2 = lastUsed(), res = F();
+          var all = Object.keys(db.decks).map(function (k) { return db.decks[k]; }).filter(function (d) { return !d.anon && (!d.retired || d.id === seat.d) && !usedD[d.id]; });
+          var mine = all.filter(function (d) { return realP && (d.ownerId === seat.p || lu2.pil[seat.p + '|' + d.id]); })
+            .sort(function (a, b) { return (lu2.pil[seat.p + '|' + b.id] || 0) - (lu2.pil[seat.p + '|' + a.id] || 0) || a.name.localeCompare(b.name); });
+          var others = all.filter(function (d) { return mine.indexOf(d) < 0; }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+          var item = function (d) { return '<button class="item' + (seat.d === d.id ? ' cur' : '') + '" data-act="useDeck" data-id="' + d.id + '"><span>' + deckArt(d, 'art-thumb sm') + esc(d.name) + (cmdrText(d) ? ' <span class="muted small">' + esc(cmdrText(d)) + '</span>' : '') + (d.ownerId && d.ownerId !== seat.p ? ' <span class="muted small">' + esc(pName(d.ownerId)) + '</span>' : '') + '</span><span class="muted small">' + (res.deck[d.id] ? E.labelFor(res.deck[d.id].mean) : '') + '</span></button>'; };
+          var ds = ui.sheetSort || 'recent', q = ui.search && ui.search.sheetD;
+          if (ds === 'name') { mine.sort(function (a, b) { return a.name.localeCompare(b.name); }); }
+          if (ds === 'games') { mine.sort(function (a, b) { return res.deck[b.id].games - res.deck[a.id].games; }); others.sort(function (a, b) { return res.deck[b.id].games - res.deck[a.id].games; }); }
+          if (ds === 'recent') { others.sort(function (a, b) { return (lu2.d[b.id] || 0) - (lu2.d[a.id] || 0); }); }
+          mine = mine.filter(function (d) { return matches('sheetD', d.name + ' ' + (d.commander || '') + ' ' + (d.ownerId ? pName(d.ownerId) : '')); });
+          others = others.filter(function (d) { return matches('sheetD', d.name + ' ' + (d.commander || '') + ' ' + (d.ownerId ? pName(d.ownerId) : '')); });
+          if (q) sheet.showAll = true;
+          var curD = typeof seat.d === 'string' && db.decks[seat.d] && !db.decks[seat.d].anon && cw.editId ? ' <a class="lnk small" data-act="open" data-name="deck" data-id="' + esc(seat.d) + '">view current deck</a>' : '';
+          body = top + '<h3>Which deck?' + curD + '</h3>' + searchBox('sheetD', 'Search decks or owners') + sheetSortChips() + mine.map(item).join('') +
+            '<button class="item new' + (seat.d && typeof seat.d === 'object' ? ' cur' : '') + '" data-act="deckUnknown"><span>Unknown deck (just estimate)</span></button>' +
+            (realP ? '<button class="item new" data-act="deckNew"><span>+ New deck</span></button>' : '') +
+            (others.length ? (sheet.showAll || !mine.length ? '<h2>' + (mine.length ? 'Other decks' : 'Existing decks') + '</h2>' + others.map(item).join('') : '<button class="item" data-act="showAllDecks"><span class="muted">Show other decks (borrowed)…</span></button>') : '') +
+            (cw.seats.length > 2 ? '<button class="item danger-item" data-act="rmSeat" data-i="' + i + '"><span>Remove this seat</span></button>' : '');
+        }
       }
     }
     return '<div class="sheet-bg" data-act="closeSheet"><div class="sheet">' + body + '</div></div>';
@@ -1202,6 +1448,7 @@
     var main = document.querySelector('main'), st = main ? main.scrollTop : 0;
     var name = route.name;
     if (!Object.keys(db.players).length && name !== 'welcome') { name = 'welcome'; route = { name: 'welcome' }; }
+    if (ui.edUndo && ui.edUndo.id !== ctxGid()) ui.edUndo = null; // Undo only lasts while you stay on that game
     var v = V[name]();
     app.innerHTML = '<header class="top">' + (v.back ? '<button class="icon" data-act="back" aria-label="Back">‹</button>' : '') + '<h1>' + v.title + '</h1>' + (v.right || '') + '</header><main>' + v.body + '</main>' + (name === 'welcome' ? '' : tabbar()) + sheetHtml();
     var m = document.querySelector('main'); if (m && !toTop) m.scrollTop = st;
@@ -1218,13 +1465,13 @@
   // ---------------------------------------------------------------- actions
   var A = {};
   A.tab = function (d) { tab(d.v); };
-  A.back = function () { var fn = function () { if (route.name === 'log' && draft && draft.step === 2) { draft.step = 1; render(true); } else back(); }; if (!popHist(fn)) fn(); };
-  A.open = function (d) { var p = {}; if (d.id) p.id = d.id; if (d.kind) p.kind = d.kind; if (d.owner) p.owner = d.owner; nav(d.name, p); };
+  A.back = function () { if (!popHist(back)) back(); };
+  A.open = function (d) { var p = {}; if (d.id) p.id = d.id; if (d.date) p.date = d.date; if (d.kind) p.kind = d.kind; if (d.owner) p.owner = d.owner; nav(d.name, p); };
   A.deckFilter = function (d) { ui.deckFilter = d.v; render(); };
   A.sb = function (d) { form.sb = +d.v; form.seedTouched = true; render(); };
   A.st = function (d) { form.st = +d.v; form.seedTouched = true; render(); };
   A.setDir = function (d) { form.dir = d.v; render(); };
-  A.closeSheet = function (d, el, e) { if (e.target === el) { var fn = function () { sheet = null; render(); }; if (!popHist(fn)) fn(); } };
+  A.closeSheet = function (d, el, e) { if (e.target === el) { var fn = function () { sheetGone(); render(); }; if (!popHist(fn)) fn(); } };
 
   A.createMe = function () {
     var name = (form.name || '').trim(); if (!name) { toast('Enter your name'); return; }
@@ -1279,15 +1526,6 @@
   A.reviewSkip = function (d) { ui.reviewSkipped = ui.reviewSkipped || {}; ui.reviewSkipped[d.id] = 1; form = {}; render(true); };
   A.reviewLeave = function (d) { var x = db.decks[d.id]; if (x) { x.reviewed = true; save(); } form = {}; render(true); };
   A.ctl = function (d) { var st = ui[d.k]; if (!st) return; st[d.f] = d.f === 'min' ? +d.v : d.f === 'retired' || d.f === 'open' ? d.v === '1' : d.v; render(); };
-  A.editGame = function (d) {
-    var g = db.games.find(function (x) { return x.id === d.id; }); if (!g) return;
-    draft = { editId: g.id, date: g.date, step: 1, winner: null, seats: g.seats.map(function (s) {
-      var pl = db.players[s.p], dk = db.decks[s.d];
-      var o = { p: pl && pl.anon ? 'guest' : s.p, d: dk && dk.anon ? { anonSeed: dk.seed, keep: true } : s.d, origP: s.p, origD: s.d };
-      if (s.first) o.first = true; if (s.mull) o.mull = s.mull; if (s.closeKeep) o.closeKeep = true; if (s.closeShip) o.closeShip = true; return o;
-    }) };
-    stack = []; sheet = null; form = {}; route = { name: 'log' }; pushHist(); render(true);
-  };
   A.sheetSort = function (d) { ui.sheetSort = d.v; render(); };
   A.clearSearch = function (d) { if (ui.search) delete ui.search[d.k]; render(); };
   A.setConf = function (d) { form.conf = d.v; form.seedTouched = true; render(); };
@@ -1319,96 +1557,88 @@
   };
 
   // --- logging
-  A.pickP = function (d) { openSheet({ type: 'player', seat: +d.i }); };
-  A.pickD = function (d) { openSheet({ type: 'deck', seat: +d.i, mode: 'list' }); }; // no player = a guest: pick a deck or estimate an unknown one
-  A.usePlayer = function (d) { draft.seats[sheet.seat].p = d.id; sheet = null; if (!popHist(function () { render(); })) render(); };
+  // --- logging and editing games: a new game changes the draft; a saved game is written straight away, with Undo
+  A.seatOpen = function (d) { var w = cur(); if (!w) return; var s = w.seats[+d.i]; if (!s) return; form = {}; openSheet({ type: 'seat', seat: +d.i, stage: s.p ? 'deck' : 'player', mode: 'list' }); };
+  A.seatStage = function (d) { sheet.stage = d.v; sheet.adding = false; sheet.mode = 'list'; if (ui.search) delete ui.search.sheetP; render(); };
+  function endSheet(msg) { var w = cur(), dirty = sheet && sheet.dirty; sheet = null; if (dirty) changed(w, msg || 'Seat changed'); if (!popHist(function () { render(); })) render(); }
+  function sheetGone() { var w = cur(), dirty = sheet && sheet.dirty; sheet = null; if (dirty) changed(w, 'Seat changed'); }
+  function setSeatPlayer(w, i, pid) {
+    var s = w.seats[i], old = s.p; s.p = pid;
+    if (typeof s.d === 'string' && db.decks[s.d] && old && old !== pid && db.decks[s.d].ownerId === old) s.d = null; // their deck leaves with them
+  }
+  function toDeckStage() { sheet.dirty = true; sheet.stage = 'deck'; sheet.mode = 'list'; sheet.adding = false; sheet.showAll = false; if (ui.search) delete ui.search.sheetD; render(); }
+  A.usePlayer = function (d) { var w = cur(); if (!w) return; setSeatPlayer(w, sheet.seat, d.id); toDeckStage(); };
   A.newPlayerOpen = function () { sheet.adding = true; form.newName = ''; form.skill = 'avg'; form.skillConf = 'fair'; form.dlOn = false; form.dlb = 3; form.dlt = 1; render(); };
   A.newPlayerSave = function () {
     var name = (form.newName || '').trim(); if (!name) { toast('Enter a name'); return; }
     var id = uid(); db.players[id] = { id: id, name: name, created: Date.now() }; applySkill(db.players[id]); if (!myId()) db.settings.me = id; save();
-    draft.seats[sheet.seat].p = id; sheet = null; form.newName = ''; if (!popHist(function () { render(); })) render();
+    var w = cur(); setSeatPlayer(w, sheet.seat, id); form.newName = ''; toDeckStage();
   };
-  A.useDeck = function (d) { draft.seats[sheet.seat].d = d.id; sheet = null; if (!popHist(function () { render(); })) render(); };
+  A.useDeck = function (d) { var w = cur(); if (!w) return; w.seats[sheet.seat].d = d.id; sheet.dirty = true; endSheet('Deck changed'); };
   A.showAllDecks = function () { sheet.showAll = true; render(); };
   A.deckUnknown = function () { sheet.mode = 'unknown'; form.sb = 3; form.st = 1; render(); };
-  A.useUnknown = function () { draft.seats[sheet.seat].d = { anonSeed: seedFromForm() }; sheet = null; if (!popHist(function () { render(); })) render(); };
+  A.useUnknown = function () { var w = cur(); if (!w) return; w.seats[sheet.seat].d = { anonSeed: seedFromForm() }; sheet.dirty = true; endSheet('Deck changed'); };
   A.deckNew = function () { sheet.mode = 'new'; form.sb = 3; form.st = 1; form.newName = ''; form.conf = 'fair'; render(); };
   A.newDeckSave = function () {
     var name = (form.newName || '').trim(); if (!name) { toast('Enter a deck name'); return; }
-    var p = draft.seats[sheet.seat].p, sd = readSeed(null), id = uid();
+    var w = cur(), p = w.seats[sheet.seat].p, sd = readSeed(null), id = uid();
     db.decks[id] = { id: id, name: name, ownerId: p, seed: 3, updates: [], created: Date.now() }; applySeed(db.decks[id], sd); setArt(db.decks[id], form.pick && form.pick.newName); save();
-    draft.seats[sheet.seat].d = id; if (form.pick) delete form.pick.newName; sheet = null; form.newName = ''; if (!popHist(function () { render(); })) render();
+    w.seats[sheet.seat].d = id; if (form.pick) delete form.pick.newName; form.newName = ''; sheet.dirty = true; endSheet('Deck added');
   };
-  A.rmSeat = function (d) { draft.seats.splice(+d.i, 1); render(); };
-  A.addSeat = function () { draft.seats.push({ p: null, d: null }); render(); };
+  A.rmSeat = function (d) {
+    var w = cur(), i = +d.i; if (!w || w.seats.length <= 2) return;
+    if (w.editId && w.winner === i) { toast('Pick a different winner before removing their seat'); return; }
+    w.seats.splice(i, 1); if (w.winner != null) { if (w.winner === i) w.winner = null; else if (w.winner > i) w.winner--; }
+    if (sheet) { sheet = null; changed(w, 'Seat removed'); if (!popHist(function () { render(); })) render(); } else { changed(w, 'Seat removed'); render(); }
+  };
+  A.addSeat = function () { var w = cur(); if (!w || w.seats.length >= 6) return; w.seats.push({ p: null, d: null }); changed(w, 'Seat added'); render(); };
   A.repeatPod = function () {
     var g = db.games.slice().sort(function (a, b) { return gkey(a) < gkey(b) ? 1 : -1; })[0]; if (!g) return;
     draft.seats = g.seats.map(function (s) {
       var pl = db.players[s.p], dk = db.decks[s.d];
       return { p: pl && !pl.anon ? s.p : 'guest', d: dk && !dk.anon ? s.d : { anonSeed: dk ? dk.seed : 3.5 } };
     });
-    render();
+    draft.winner = null; render();
   };
   A.startOver = function () {
-    var used = draft && draft.seats.some(function (s, i) { return (i > 0 && (s.p || s.d)) || s.first || s.mull; });
+    var used = draft && (draft.winner != null || draft.seats.some(function (s, i) { return (i > 0 && (s.p || s.d)) || s.first || s.mull; }));
     if (used && !confirm('Clear this game and start again?')) return;
     startLog();
   };
-  A.toWinner = function () { draft.step = 2; draft.winner = null; pushHist(); render(true); };
-  A.win = function (d) { draft.winner = +d.i; render(); };
+  A.win = function (d) {
+    var w = cur(); if (!w) return; var i = +d.i;
+    if (w.winner === i) { if (w.editId) return; w.winner = null; } else w.winner = i; // a saved game always has a winner
+    changed(w, 'Winner changed'); render();
+  };
   A.bringMode = function (d) { db.settings.bringMode = d.v; save(); render(); };
   A.bringPick = function (d) { var me = myId(), s = draft && draft.seats.find(function (x) { return x.p === me; }); if (s) s.d = d.id; back(); };
-  A.setFirst = function (d) { var i = +d.i; draft.seats.forEach(function (s, j) { if (j === i) s.first = true; else delete s.first; }); render(); };
-  A.setMull = function (d) { var s = draft.seats[+d.i]; if (!s) return; if (+d.v > 0) s.mull = +d.v; else { delete s.mull; delete s.closeShip; } render(); };
+  A.setFirst = function (d) { var w = cur(); if (!w) return; var i = +d.i; w.seats.forEach(function (s, j) { if (j === i) s.first = true; else delete s.first; }); changed(w, 'First player changed'); render(); };
+  A.setMull = function (d) { var w = cur(), s = w && w.seats[+d.i]; if (!s) return; if (+d.v > 0) s.mull = +d.v; else { delete s.mull; delete s.closeShip; } changed(w, 'Mulligans changed'); render(); };
   // your own close calls: a keep or a ship you nearly decided the other way (Stats compares how they went)
-  A.setClose = function (d) { var s = draft.seats[+d.i]; if (!s || (d.v !== 'closeKeep' && d.v !== 'closeShip')) return; if (s[d.v]) delete s[d.v]; else s[d.v] = true; draft.touched = true; persistDraft(); render(); };
+  A.setClose = function (d) { var w = cur(), s = w && w.seats[+d.i]; if (!s || (d.v !== 'closeKeep' && d.v !== 'closeShip')) return; if (s[d.v]) delete s[d.v]; else s[d.v] = true; changed(w, 'Close call changed'); render(); };
+  A.feelSet = function (d) { var w = cur(); if (!w) return; w.feels = w.feels || {}; var v = +d.v; if (w.feels[d.d] === v) delete w.feels[d.d]; else w.feels[d.d] = v; changed(w, 'Feel changed'); render(); };
+  A.hfWho = function (d) { var f = hfOf(); f.who = d.v; if (d.v !== 'mine' && f.r) f.r = ''; render(true); };
+  A.hfClear = function () { var f = hfOf(), b = f.base || {}; f.who = 'all'; f.p = b.p || ''; f.d = b.d || ''; f.n = ''; f.r = ''; f.open = false; if (ui.search) delete ui.search[route.name === 'games' ? 'games' : 'history']; render(true); };
+  A.hfOpen = function () { var f = hfOf(); f.open = !f.open; render(); };
+  // a player's or deck's games: the History list, starting filtered to them
+  A.gamesFor = function (d) { var f = blankHF(d.p, d.d); f.base = { p: f.p, d: f.d }; if (ui.search) delete ui.search.games; nav('games', { f: f, title: d.title }); };
+  A.sub = function (d) { nav(d.name, d.gid ? { gid: d.gid } : {}); };
+  A.edUndo = function () {
+    var u = ui.edUndo; if (!u) return; var s = JSON.parse(u.snap), k = db.games.findIndex(function (x) { return x.id === u.id; });
+    if (k >= 0) db.games[k] = s.g; db.players = s.players; db.decks = s.decks; ui.edUndo = null; ed = null; save(); toast('Undone'); render();
+  };
   A.saveGame = function () {
-    if (draft.winner == null) return;
-    var seats = draft.seats.map(function (s) {
-      var p = s.p, d = s.d;
-      if (!p || p === 'guest') { p = uid(); db.players[p] = { id: p, name: 'Guest', anon: true, created: Date.now() }; }
-      if (!d) { var id0 = uid(); db.decks[id0] = { id: id0, name: 'Unknown deck', ownerId: p, anon: true, autoSeed: true, seed: 3.5, updates: [], created: Date.now() }; d = id0; }
-      else if (typeof d === 'object') { var id = uid(); db.decks[id] = { id: id, name: 'Unknown deck', ownerId: p, anon: true, seed: d.anonSeed, updates: [], created: Date.now() }; d = id; }
-      var out = { p: p, d: d }; if (s.first) out.first = true; if (s.mull > 0) out.mull = s.mull; if (s.closeKeep) out.closeKeep = true; if (s.closeShip && s.mull > 0) out.closeShip = true; return out;
-    });
-    var g;
-    if (draft.editId) {
-      g = db.games.find(function (x) { return x.id === draft.editId; });
-      if (!g) { draft = null; tab('history'); return; }
-      seats = seats.map(function (st, i) {
-        var o = draft.seats[i]; if (!o) return st;
-        if (o.p === 'guest' && o.origP && db.players[o.origP] && db.players[o.origP].anon) { if (db.players[st.p] && st.p !== o.origP) delete db.players[st.p]; st.p = o.origP; }
-        if (typeof o.d === 'object' && o.d.keep && o.origD && db.decks[o.origD] && db.decks[o.origD].anon) { if (db.decks[st.d] && st.d !== o.origD) delete db.decks[st.d]; st.d = o.origD; }
-        return st;
-      });
-      g.date = draft.date || g.date; g.seats = seats; g.winner = draft.winner;
-      g.feels = (g.feels || []).filter(function (f) { return seats.some(function (st) { return st.d === f.d; }); });
-      pruneGuestsIn(db); save(); draft = null; toast('Game updated'); stack = []; route = { name: 'game', id: g.id }; render(true); return;
-    }
-    g = { id: uid(), date: (draft.dateSet && draft.date) || today(), seq: nextSeq(), seats: seats, winner: draft.winner, feels: [] };
+    if (!draft || draft.winner == null || draft.seats.length < 2) return;
+    var seats = buildSeats(draft);
+    var g = { id: uid(), date: (draft.dateSet && draft.date) || today(), seq: nextSeq(), seats: seats, winner: draft.winner, feels: [] };
+    if (draft.note && draft.note.trim()) g.note = draft.note.trim();
     db.games.push(g); save();
-    draft = null;
-    var s = S(), res = F();
-    var items = [];
-    if (s.askFeel) seats.forEach(function (st) {
-      var dk = db.decks[st.d], r = res.deck[st.d];
-      if (dk && !dk.anon && !dk.retired && r && r.sd > s.feelThreshold && (st.p === myId() || r.games >= 5)) items.push(st.d);
-    });
-    feelSel = {}; ui.lastGame = g.id;
-    if (items.length) { stack = []; route = { name: 'feel', gid: g.id, items: items }; sheet = null; render(true); }
-    else { toast('Game saved'); stack = []; route = { name: 'game', id: g.id }; render(true); }
+    g.feels = buildFeels(draft, seats, null); if (g.feels.length) save(); // taps compare with each deck's rating once this game counts
+    draft = null; ui.lastGame = g.id;
+    toast('Game saved'); stack = []; route = { name: 'game', id: g.id }; render(true);
   };
   A.dismissUndo = function () { ui.lastGame = null; render(); };
   A.undoGame = function () { var id = ui.lastGame; if (!id) return; db.games = db.games.filter(function (g) { return g.id !== id; }); pruneGuestsIn(db); ui.lastGame = null; save(); toast('Last game removed'); render(); };
-  A.feelSet = function (d) { feelSel[d.d] = +d.v; render(); };
-  A.feelDone = function () {
-    var g = db.games.find(function (x) { return x.id === route.gid; }), res = F();
-    if (g) {
-      g.feels = route.items.filter(function (id) { return feelSel[id]; }).map(function (id) { return { d: id, est: res.deck[id].mean, feel: feelSel[id] }; });
-      save();
-    }
-    toast('Saved'); stack = []; route = { name: 'game', id: route.gid }; render(true);
-  };
   A.delGame = function (d) { if (!confirm('Delete this game? Ratings will be recalculated.')) return; db.games = db.games.filter(function (g) { return g.id !== d.id; }); pruneGuestsIn(db); save(); if (d.back) { if (curTab === 'log') logDraft = null; else tabState[curTab] = null; curTab = 'history'; delete tabState.history; stack = []; route = { name: 'history' }; render(true); } else render(); };
 
   // --- settings / backup
@@ -1509,7 +1739,7 @@
   document.addEventListener('pointermove', function (e) { if (scrubbing) scrubAt(scrubbing, e.clientX); });
   ['pointerup', 'pointercancel'].forEach(function (t) { document.addEventListener(t, function () { scrubbing = null; }); });
   // actions that change the game being logged (so it is worth keeping as a draft)
-  var TOUCH = { usePlayer: 1, newPlayerSave: 1, useDeck: 1, useUnknown: 1, newDeckSave: 1, rmSeat: 1, addSeat: 1, repeatPod: 1, toWinner: 1, win: 1, setFirst: 1, setMull: 1, bringPick: 1 };
+  var TOUCH = { repeatPod: 1, bringPick: 1 }; // the rest mark the draft themselves (and leave it alone when editing a saved game)
   // ---------------------------------------------------------------- events
   document.addEventListener('click', function (e) {
     var el = e.target.closest('[data-act]'); if (!el) return;
@@ -1531,7 +1761,9 @@
       var v = parseFloat(t.value);
       if (isFinite(v) && v > 0) { db.settings[t.dataset.s] = v; save(); } else { delete db.settings[t.dataset.s]; save(); }
     }
-    if (t.dataset.gameDate) { var gg = db.games.find(function (x) { return x.id === t.dataset.gameDate; }); if (gg && t.value) { gg.date = t.value; save(); toast('Date updated'); } }
+    if (t.dataset.gameNote) { var nw = cur(); if (nw && nw.editId === t.dataset.gameNote) { nw.note = t.value; commitEdit(nw, 'Note saved'); render(); } }
+    if (t.dataset.hf) { hfOf()[t.dataset.hf] = t.value; render(true); }
+    if (t.dataset.gameDate) { var gw = cur(); if (gw && gw.editId === t.dataset.gameDate && t.value) { gw.date = t.value; commitEdit(gw, 'Date changed'); render(); } }
     if (t.hasAttribute('data-me')) { if (t.value) db.settings.me = t.value; else delete db.settings.me; save(); toast('Saved'); }
     if (t.id === 'imp' && t.files && t.files[0]) {
       var r = new FileReader(); r.onload = function () { importText(String(r.result)); }; r.readAsText(t.files[0]); t.value = '';

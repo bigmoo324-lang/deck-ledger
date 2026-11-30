@@ -246,7 +246,7 @@
       });
       games.push({ seats: seats, winner: g.winner, id: g.id, t: S.usePod ? podT(S.podLearned, seats.length) : 1, n: seats.length });
       (g.feels || []).forEach(function (fl) {
-        if (!fl.feel || !dInfo[fl.d]) return;
+        if (fl.feel == null || typeof fl.est !== 'number' || !isFinite(fl.est) || !dInfo[fl.d]) return; // 'as expected' (0) holds the deck near its rating
         var seat = null;
         seats.forEach(function (s) { if (s.d === fl.d) seat = s; });
         if (!seat) return;

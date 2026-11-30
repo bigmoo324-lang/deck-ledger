@@ -13,13 +13,17 @@ All data stays on your device (browser localStorage) and is saved automatically 
 The site is public, but it contains only the app code. Your games never leave your device.
 
 ## Luck: who went first and mulligans
-After a game, the Result screen asks who won, who went first and how many mulligans each seat took (both optional). The app learns how much going first and taking two or more mulligans matter from the games that record them. Stats shows the learned effects; More > Luck and table size sets how they are used.
+Logging, viewing and editing a game all use one page: a card per seat (tap it to pick the player, then their deck, in one picker; tap 🏆 for the winner), plus two optional pages that cover every seat at once: First & mulligans, and How the decks felt. On a saved game every change saves straight away, with Undo. First player and mulligans are optional. The app learns how much going first and taking two or more mulligans matter from the games that record them. Stats shows the learned effects; More > Luck and table size sets how they are used.
 
 Mulligans have three modes. "Decks only" (default): a deck is not blamed for a bad opening hand, but each player's skill keeps their own mulligan habits; ratings are fitted in two stages (decks with mulligans allowed for, then players with those decks held fixed), and a known mulligan shifts the odds only by how far it differs from that player's usual rate. "Decks and players" forgives both. "Nothing" ignores mulligans.
 
 In "Decks only", a deck is still held responsible for mulliganing more (or less) than its pilots usually do: each deck's 2+ mulligan rate is compared with its pilots' usual rates, shrunk heavily towards no difference (as if from 15 extra seats at exactly their rate), so a deck only carries this once it has plenty of recorded games. A player's general mulligan rate stays with the player.
 
-On the Result screen your own seat also has "Close call: Keep / Ship" (Ship appears once you mulligan): tick them when a keep or a ship was a near thing. Stats > Close calls compares how those games went with your 6-card-or-fewer games, as odds against what the players and decks alone predict. If close keeps do better than going to six cards, keeping them is right. It needs roughly 30 of each before the ranges say much.
+On First & mulligans your own seat also has "Close call: Keep / Ship" (Ship appears once you mulligan): tick them when a keep or a ship was a near thing. Stats > Close calls compares how those games went with your 6-card-or-fewer games, as odds against what the players and decks alone predict. If close keeps do better than going to six cards, keeping them is right. It needs roughly 30 of each before the ranges say much.
+
+How the decks felt: Weaker / As expected / Stronger for each deck still uncertain, compared with its rating when you first tap it. Each tap is a light nudge worth about one game; As expected holds the deck near that rating. Go by how the deck played, not who won. Taps can be changed or cleared later.
+
+History groups games by day: tap a day for its summary (your record against what was expected, how your skill and decks moved, everyone's wins, and the day's highlights). Filters narrow it to your games, a player, a deck, a table size or your wins/losses. Each game page also picks out up to three notable things about it (upsets, streaks, revenge, debuts, comebacks from mulligans, label changes and more), and any game can carry a written note. Player and deck pages show their latest games the same way, with a link to all of them on a filtered games page.
 
 A "patch" file (it has `"deckLedgerPatch": 1` at the top) fills in who went first and mulligans on games you already have, matched by game and player. Import it like a backup. It only fills blanks: a game where you have recorded either yourself keeps your values, and nothing else changes, so importing it again is harmless.
 
