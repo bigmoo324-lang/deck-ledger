@@ -271,7 +271,7 @@
     }
     delete tabState[name]; stack = []; form = {}; draft = null; route = { name: name }; render(true); // tapping the tab you are on: back to its main screen
   }
-  var TAB_OF = { decks: 'decks', deck: 'decks', newdeck: 'decks', editdeck: 'decks', update: 'decks', review: 'decks', game: 'history', day: 'history', games: 'history', stats: 'more',
+  var TAB_OF = { decks: 'decks', deck: 'decks', newdeck: 'decks', editdeck: 'decks', update: 'decks', review: 'decks', game: 'history', day: 'history', games: 'history', mergedeck: 'decks', stats: 'more',
     players: 'players', player: 'players', newplayer: 'players', editplayer: 'players', guests: 'players', promote: 'players',
     log: 'log', luck: 'log', felt: 'log', history: 'history', more: 'more', welcome: 'more' };
   var ICONS = {
@@ -349,7 +349,7 @@
     }).reverse().join('');
     var v0 = r.versions[0];
     var recent = recentCards(function (g) { return g.seats.some(function (s) { return s.d === d.id; }); }, 3);
-    return { title: esc(d.name), back: true, body: deckArt(d, 'art-banner') +
+    return { title: esc(d.name), back: true, body: (ui.mergeUndo && ui.mergeUndo.y === d.id ? '<div class="undo-row"><span class="grow">' + esc(ui.mergeUndo.msg) + '.</span><button class="btn sec small" data-act="mergeUndo">Undo</button></div>' : '') + deckArt(d, 'art-banner') +
       (cmdrText(d) ? '<div class="muted" style="margin-top:-4px">' + esc(cmdrText(d)) + '</div>' : '') +
       '<div class="big-label">' + E.labelFor(r.mean) + '</div>' +
       '<div class="muted">' + r.mean.toFixed(2) + ' \u00b1' + r.sd.toFixed(2) + ' \u00b7 confidence: ' + conf(r.sd) + '</div>' +
@@ -414,6 +414,41 @@
       '<button class="btn" data-act="saveNewDeck">Add deck</button>' };
   };
 
+  // ---------------------------------------------------------------- duplicate decks and merging
+  // a player already owning a deck with this name or commander (also matching Playgroup names and partner pairs)
+  function deckKeys(d) { return [d.name, d.commander, d.pgName].filter(Boolean).map(cmdNorm).filter(function (k) { return k.length >= 4; }); }
+  function findDupDeck(ownerId, name, commander) {
+    if (!ownerId || ownerId === 'guest') return null;
+    var keys = [name, commander].filter(Boolean).map(cmdNorm).filter(function (k) { return k.length >= 4; });
+    if (!keys.length) return null;
+    var res = F(), games = function (d) { return res.deck[d.id] ? res.deck[d.id].games : 0; };
+    var hits = Object.keys(db.decks).map(function (k) { return db.decks[k]; }).filter(function (d) {
+      return !d.anon && d.ownerId === ownerId && deckKeys(d).some(function (dk) { return keys.some(function (k) { return dk === k || dk.indexOf(k) >= 0 || k.indexOf(dk) >= 0; }); });
+    }).sort(function (a, b) { return games(b) - games(a); });
+    return hits[0] || null;
+  }
+  function dupQuestion(d) {
+    var g = F().deck[d.id] ? F().deck[d.id].games : 0;
+    return pName(d.ownerId) + ' already has “' + d.name + '”' + (d.pgName && cmdNorm(d.pgName) !== cmdNorm(d.name) ? ' (' + d.pgName + ')' : '') + (d.retired ? ', retired,' : '') + ' with ' + g + (g === 1 ? ' game' : ' games') + '.\n\nUse that deck instead? Cancel makes a new one.';
+  }
+  V.mergedeck = function () {
+    var x = db.decks[route.id]; if (!x) return notFound();
+    var res = F(), games = function (d) { return res.deck[d.id] ? res.deck[d.id].games : 0; };
+    var all = Object.keys(db.decks).map(function (k) { return db.decks[k]; }).filter(function (d) { return !d.anon && d.id !== x.id && matches('mergeD', d.name + ' ' + (d.commander || '') + ' ' + (d.pgName || '') + ' ' + (d.ownerId ? pName(d.ownerId) : '')); });
+    // decks sharing a name or commander with this one come first: they're the likely duplicates
+    var xk = deckKeys(x), alike = function (d) { return deckKeys(d).some(function (dk) { return xk.some(function (k) { return dk === k || dk.indexOf(k) >= 0 || k.indexOf(dk) >= 0; }); }); };
+    var likely = all.filter(alike).sort(function (a, b) { return (b.ownerId === x.ownerId) - (a.ownerId === x.ownerId) || games(b) - games(a); });
+    var same = all.filter(function (d) { return likely.indexOf(d) < 0 && d.ownerId && d.ownerId === x.ownerId; }).sort(function (a, b) { return games(b) - games(a); });
+    var other = all.filter(function (d) { return likely.indexOf(d) < 0 && same.indexOf(d) < 0; }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    var item = function (d) { return '<button class="card" data-act="mergeInto" data-id="' + d.id + '"><div class="row">' + deckArt(d) + '<div class="grow"><div class="name">' + esc(d.name) + (d.retired ? ' <span class="pill">retired</span>' : '') + '</div><div class="sub">' + esc([d.pgName && cmdNorm(d.pgName) !== cmdNorm(d.name) ? d.pgName : '', d.ownerId ? pName(d.ownerId) : 'no owner', games(d) + (games(d) === 1 ? ' game' : ' games')].filter(Boolean).join(' · ')) + '</div></div></div></button>'; };
+    return { title: 'Merge deck', back: true, body:
+      '<p class="small muted">If “' + esc(x.name) + '” is really the same deck as another one (made twice, or imported under a different name), merge it in. Its ' + games(x) + (games(x) === 1 ? ' game' : ' games') + ', feel taps and logged updates move across, and it is removed. The deck you pick keeps its own estimate (or takes this one’s if it has none).</p>' +
+      searchBox('mergeD', 'Search decks or owners') +
+      (likely.length ? '<h2>Likely the same deck</h2>' + likely.map(item).join('') : '') +
+      (same.length ? '<h2>' + esc(x.ownerId ? pName(x.ownerId) + '’s other decks' : 'Decks') + '</h2>' + same.map(item).join('') : '') +
+      (other.length ? '<h2>' + (same.length ? 'Other decks' : 'Decks') + '</h2>' + other.slice(0, 60).map(item).join('') + (other.length > 60 ? '<p class="small muted">Search to see more.</p>' : '') : '') };
+  };
+
   V.editdeck = function () {
     var d = db.decks[route.id]; if (!d) return notFound();
     if (form.name == null) { form.name = d.name; form.commander = d.commander || ''; form.owner = d.ownerId || ''; seedToForm(d.needsSeed ? F().seeds[d.id] : d.seed); form.conf = d.needsSeed ? 'rough' : (d.conf || 'fair'); form.seedTouched = false; }
@@ -428,6 +463,7 @@
       '<p class="small muted">Changing this only changes where the rating starts from. Game results are kept.' + (games > 0 ? ' Only change it for something new you have learned about the deck, such as seeing the list, never because of how games went. For card changes, use Log a deck update.' : '') + '</p>' +
       '<button class="btn" data-act="saveEditDeck" data-id="' + d.id + '">Save</button>' +
       '<button class="btn sec" data-act="toggleRetire" data-kind="deck" data-id="' + d.id + '">' + (d.retired ? 'Bring back from retirement' : 'Retire deck (hide from pickers)') + '</button>' +
+      '<button class="btn sec" data-act="open" data-name="mergedeck" data-id="' + d.id + '">Merge into another deck\u2026</button>' +
       (games === 0 ? '<button class="btn danger" data-act="deleteDeck" data-id="' + d.id + '">Delete deck</button>' : '<p class="small muted">This deck has games logged, so it can be retired but not deleted.</p>') };
   };
 
@@ -1451,12 +1487,17 @@
     var main = document.querySelector('main'), st = main ? main.scrollTop : 0;
     var name = route.name;
     if (!Object.keys(db.players).length && name !== 'welcome') { name = 'welcome'; route = { name: 'welcome' }; }
-    if (ui.edUndo && ui.edUndo.id !== ctxGid()) ui.edUndo = null; // Undo only lasts while you stay on that game
+    if (ui.edUndo && ui.edUndo.id !== ctxGid()) ui.edUndo = null;
+    if (ui.mergeUndo && !(name === 'deck' && route.id === ui.mergeUndo.y)) ui.mergeUndo = null; // Undo only lasts while you stay on that game
     var v = V[name]();
     app.innerHTML = '<header class="top">' + (v.back ? '<button class="icon" data-act="back" aria-label="Back">‹</button>' : '') + '<h1>' + v.title + '</h1>' + (v.right || '') + '</header><main>' + v.body + '</main>' + (name === 'welcome' ? '' : tabbar()) + sheetHtml();
     var m = document.querySelector('main'); if (m && !toTop) m.scrollTop = st;
     persistDraft();
-    var af = document.querySelector('[data-autofocus]'); if (af) setTimeout(function () { af.focus(); }, 30);
+    // focus a form's first box only when the form opens, not on every redraw (tapping a button would reopen the keyboard)
+    var af = document.querySelector('[data-autofocus]');
+    var afKey = af ? route.name + '|' + (route.id || '') + '|' + (sheet ? sheet.type + '|' + sheet.seat + '|' + sheet.stage + '|' + sheet.mode + '|' + (sheet.adding ? 1 : 0) : '') + '|' + (af.dataset.f || '') : null;
+    if (af && afKey !== ui.lastAF) setTimeout(function () { af.focus(); }, 30);
+    ui.lastAF = afKey;
     if (ui.focusSearch) { var sb = document.querySelector('input[data-search="' + ui.focusSearch + '"]'); ui.focusSearch = null; if (sb) { sb.focus(); try { sb.setSelectionRange(sb.value.length, sb.value.length); } catch (e) { /* ignore */ } } }
   }
   function searchBox(key, placeholder) {
@@ -1495,6 +1536,31 @@
     var ent = d.kind === 'deck' ? db.decks[d.id] : db.players[d.id]; ent.retired = !ent.retired; save(); back();
   };
   A.deletePlayer = function (d) { if (!confirm('Delete this player?')) return; delete db.players[d.id]; if (db.settings.me === d.id) delete db.settings.me; save(); stack = []; route = { name: 'players' }; render(true); };
+  A.mergeInto = function (d) {
+    var x = db.decks[route.id], y = db.decks[d.id]; if (!x || !y) return;
+    if (db.games.some(function (g) { return g.seats.some(function (s) { return s.d === x.id; }) && g.seats.some(function (s) { return s.d === y.id; }); })) {
+      alert('“' + x.name + '” and “' + y.name + '” were both played in the same game, so they can’t be the same deck.'); return;
+    }
+    var n = F().deck[x.id] ? F().deck[x.id].games : 0;
+    if (!confirm('Merge “' + x.name + '” into “' + y.name + '”?\n\nIts ' + n + (n === 1 ? ' game' : ' games') + ', taps and logged updates move across and “' + x.name + '” is removed. You can undo straight afterwards.')) return;
+    var snap = JSON.stringify({ games: db.games, decks: db.decks });
+    db.games.forEach(function (g) {
+      g.seats.forEach(function (s) { if (s.d === x.id) s.d = y.id; });
+      if (g.feels && g.feels.length) { var seen = {}; g.feels.forEach(function (f) { if (f.d === y.id) seen[y.id] = 1; }); g.feels = g.feels.filter(function (f) { if (f.d !== x.id) return true; if (seen[y.id]) return false; f.d = y.id; seen[y.id] = 1; return true; }); }
+    });
+    if ((x.updates || []).length) y.updates = (y.updates || []).concat(x.updates);
+    ['commander', 'art', 'pgName'].forEach(function (k) { if (!y[k] && x[k]) y[k] = x[k]; });
+    if (!y.ownerId && x.ownerId) y.ownerId = x.ownerId;
+    if (y.needsSeed && !x.needsSeed) { ['seed', 'conf', 'seedDate', 'seedSeq', 'seedPre', 'seedHist'].forEach(function (k) { if (x[k] != null) y[k] = x[k]; else delete y[k]; }); delete y.needsSeed; }
+    [draft, logDraft].forEach(function (w) { if (w && w.seats) w.seats.forEach(function (s) { if (s.d === x.id) s.d = y.id; }); });
+    delete db.decks[x.id]; save();
+    ui.mergeUndo = { snap: snap, y: y.id, msg: 'Merged “' + x.name + '” into this deck' };
+    stack = stack.filter(function (r) { return r.id !== x.id; }); route = { name: 'deck', id: y.id }; render(true);
+  };
+  A.mergeUndo = function () {
+    var u = ui.mergeUndo; if (!u) return; var s = JSON.parse(u.snap);
+    db.games = s.games; db.decks = s.decks; ui.mergeUndo = null; save(); toast('Merge undone'); render();
+  };
   A.deleteDeck = function (d) { if (!confirm('Delete this deck?')) return; delete db.decks[d.id]; save(); stack = []; route = { name: 'decks' }; render(true); };
 
   A.pickCmd = function (d) {
@@ -1507,6 +1573,8 @@
   A.saveNewDeck = function () {
     var name = (form.name || '').trim(); if (!name) { toast('Enter a deck name'); return; }
     if (!form.owner) { toast('Choose an owner'); return; }
+    var dup = findDupDeck(form.owner, name, form.commander);
+    if (dup && confirm(dupQuestion(dup))) { if (dup.retired) { delete dup.retired; save(); } stack.pop(); route = { name: 'deck', id: dup.id }; form = {}; toast('Using the existing deck'); render(true); return; }
     var sd = readSeed(null), id = uid(); db.decks[id] = { id: id, name: name, ownerId: form.owner, seed: 3, updates: [], created: Date.now() }; applySeed(db.decks[id], sd);
     var cm = (form.commander || '').trim(); if (cm && cm !== name) db.decks[id].commander = cm; setArt(db.decks[id], form.pick && (form.pick.commander || form.pick.name)); save();
     stack.pop(); route = { name: 'deck', id: id }; form = {}; render(true);
@@ -1584,7 +1652,9 @@
   A.deckNew = function () { sheet.mode = 'new'; form.sb = 3; form.st = 1; form.newName = ''; form.conf = 'fair'; render(); };
   A.newDeckSave = function () {
     var name = (form.newName || '').trim(); if (!name) { toast('Enter a deck name'); return; }
-    var w = cur(), p = w.seats[sheet.seat].p, sd = readSeed(null), id = uid();
+    var w = cur(), p = w.seats[sheet.seat].p, dup = findDupDeck(p, name, null);
+    if (dup && confirm(dupQuestion(dup))) { if (dup.retired) { delete dup.retired; save(); } w.seats[sheet.seat].d = dup.id; form.newName = ''; sheet.dirty = true; endSheet('Deck changed'); return; }
+    var sd = readSeed(null), id = uid();
     db.decks[id] = { id: id, name: name, ownerId: p, seed: 3, updates: [], created: Date.now() }; applySeed(db.decks[id], sd); setArt(db.decks[id], form.pick && form.pick.newName); save();
     w.seats[sheet.seat].d = id; if (form.pick) delete form.pick.newName; form.newName = ''; sheet.dirty = true; endSheet('Deck added');
   };
