@@ -348,8 +348,15 @@
         '<div class="rate"><b>' + E.labelFor(v.mean) + '</b><span>' + v.mean.toFixed(2) + ' ±' + v.sd.toFixed(1) + '</span></div></div></div>';
     }).reverse().join('');
     var v0 = r.versions[0];
+    // another deck of the same owner with this name or commander, never seen in the same game: offer to merge
+    var xk = deckKeys(d), gamesOf = function (id) { return res.deck[id] ? res.deck[id].games : 0; };
+    var dupOf = d.ownerId ? Object.keys(db.decks).map(function (k) { return db.decks[k]; }).filter(function (o) {
+      return o.id !== d.id && !o.anon && o.ownerId === d.ownerId && !(d.notDup || {})[o.id] && deckKeys(o).some(function (dk) { return xk.some(function (k) { return dk === k || dk.indexOf(k) >= 0 || k.indexOf(dk) >= 0; }); }) &&
+        !db.games.some(function (g) { return g.seats.some(function (s) { return s.d === d.id; }) && g.seats.some(function (s) { return s.d === o.id; }); });
+    }).sort(function (a, b) { return gamesOf(b.id) - gamesOf(a.id); })[0] : null;
+    var dupNote = dupOf ? '<div class="note dup-note">Possibly the same deck as <b>' + esc(dupOf.name) + '</b>' + (dupOf.retired ? ' (retired)' : '') + ', ' + gamesOf(dupOf.id) + (gamesOf(dupOf.id) === 1 ? ' game' : ' games') + '. If so, merge them so their games count together.<div class="chips" style="margin-top:8px"><button class="chip on" data-act="open" data-name="mergedeck" data-id="' + d.id + '">Merge\u2026</button><button class="chip" data-act="notDup" data-id="' + d.id + '" data-o="' + dupOf.id + '">They\u2019re different</button></div></div>' : '';
     var recent = recentCards(function (g) { return g.seats.some(function (s) { return s.d === d.id; }); }, 3);
-    return { title: esc(d.name), back: true, body: (ui.mergeUndo && ui.mergeUndo.y === d.id ? '<div class="undo-row"><span class="grow">' + esc(ui.mergeUndo.msg) + '.</span><button class="btn sec small" data-act="mergeUndo">Undo</button></div>' : '') + deckArt(d, 'art-banner') +
+    return { title: esc(d.name), back: true, body: (ui.mergeUndo && ui.mergeUndo.y === d.id ? '<div class="undo-row"><span class="grow">' + esc(ui.mergeUndo.msg) + '.</span><button class="btn sec small" data-act="mergeUndo">Undo</button></div>' : '') + dupNote + deckArt(d, 'art-banner') +
       (cmdrText(d) ? '<div class="muted" style="margin-top:-4px">' + esc(cmdrText(d)) + '</div>' : '') +
       '<div class="big-label">' + E.labelFor(r.mean) + '</div>' +
       '<div class="muted">' + r.mean.toFixed(2) + ' \u00b1' + r.sd.toFixed(2) + ' \u00b7 confidence: ' + conf(r.sd) + '</div>' +
@@ -1490,6 +1497,7 @@
     if (ui.edUndo && ui.edUndo.id !== ctxGid()) ui.edUndo = null;
     if (ui.mergeUndo && !(name === 'deck' && route.id === ui.mergeUndo.y)) ui.mergeUndo = null; // Undo only lasts while you stay on that game
     var v = V[name]();
+    if (ui.updateReady) v.body = '<div class="undo-row update-row"><span class="grow">A new version of Deck Ledger is ready.</span><button class="btn small" data-act="reloadApp">Reload</button></div>' + v.body;
     app.innerHTML = '<header class="top">' + (v.back ? '<button class="icon" data-act="back" aria-label="Back">‹</button>' : '') + '<h1>' + v.title + '</h1>' + (v.right || '') + '</header><main>' + v.body + '</main>' + (name === 'welcome' ? '' : tabbar()) + sheetHtml();
     var m = document.querySelector('main'); if (m && !toTop) m.scrollTop = st;
     persistDraft();
@@ -1551,12 +1559,17 @@
     if ((x.updates || []).length) y.updates = (y.updates || []).concat(x.updates);
     ['commander', 'art', 'pgName'].forEach(function (k) { if (!y[k] && x[k]) y[k] = x[k]; });
     if (!y.ownerId && x.ownerId) y.ownerId = x.ownerId;
+    if (y.retired && !x.retired) delete y.retired; // the deck is still in use
+    if (x.notDup) { y.notDup = y.notDup || {}; Object.keys(x.notDup).forEach(function (k) { if (k !== y.id) y.notDup[k] = true; }); }
     if (y.needsSeed && !x.needsSeed) { ['seed', 'conf', 'seedDate', 'seedSeq', 'seedPre', 'seedHist'].forEach(function (k) { if (x[k] != null) y[k] = x[k]; else delete y[k]; }); delete y.needsSeed; }
     [draft, logDraft].forEach(function (w) { if (w && w.seats) w.seats.forEach(function (s) { if (s.d === x.id) s.d = y.id; }); });
     delete db.decks[x.id]; save();
     ui.mergeUndo = { snap: snap, y: y.id, msg: 'Merged “' + x.name + '” into this deck' };
     stack = stack.filter(function (r) { return r.id !== x.id; }); route = { name: 'deck', id: y.id }; render(true);
   };
+  // remember that two look-alike decks are really different, so the hint stops showing (on both)
+  A.notDup = function (d) { var a = db.decks[d.id], b = db.decks[d.o]; if (!a || !b) return; (a.notDup = a.notDup || {})[b.id] = true; (b.notDup = b.notDup || {})[a.id] = true; save(); render(); };
+  A.reloadApp = function () { persistDraft(); location.reload(); };
   A.mergeUndo = function () {
     var u = ui.mergeUndo; if (!u) return; var s = JSON.parse(u.snap);
     db.games = s.games; db.decks = s.decks; ui.mergeUndo = null; save(); toast('Merge undone'); render();
@@ -1857,7 +1870,15 @@
     fit();
   })();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () { });
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(function () { });
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    // An open app keeps running its old code until restarted, and phones keep it alive in the background.
+    // So look for a new version whenever the app comes back to the front, and offer a reload when one takes over.
+    var hadSW = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then(function (reg) {
+      document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') reg.update().catch(function () { }); });
+    }).catch(function () { });
+    navigator.serviceWorker.addEventListener('controllerchange', function () { if (!hadSW) { hadSW = true; return; } ui.updateReady = true; render(); });
+  }
   window.__DL = { get db() { return db; }, F: F, get podBusy() { return podBusy; }, go: function (name, params) { nav(name, params); }, get draft() { return draft; } };
   setTimeout(maybeLearnPod, 2000);
   setTimeout(loadCommanders, 1500);
