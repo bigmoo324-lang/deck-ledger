@@ -146,6 +146,8 @@
 
   var SKILL_TIERS = { weak: -0.5, avg: 0, strong: 0.5, very: 1.0 }; // bracket-equivalents relative to the typical player at your table
   var CONF = { rough: 1.5, fair: 1, solid: 0.6 }; // multipliers on seedSd, chosen per deck
+  // A deck's own uncertainty (set in Advanced) overrides the confidence label.
+  function seedSdOf(dk, S) { return typeof dk.seedSd === 'number' && dk.seedSd > 0 ? dk.seedSd : S.seedSd * (CONF[dk.conf] || 1); }
 
   // A deck whose strength was never estimated (needsSeed / autoSeed) is assumed to match the table:
   // the average of your own deck's estimate in the games it appeared in. Falls back to B3 mid.
@@ -204,7 +206,7 @@
     // pass 2: priors. A deck's starting prior is your bracket guess, weighted by how sure you said you were.
     for (id in dInfo) {
       var dk = db.decks[id], ups = dInfo[id].ups, idxs = dInfo[id].idxs;
-      var sd = S.seedSd * (CONF[dk.conf] || 1);
+      var sd = seedSdOf(dk, S);
       var prevMean = bracketToLogit(seeds[id], S);
       quads.push({ idx: [idxs[0]], coef: [1], c: prevMean, w: 1 / Math.pow(sd * kappa, 2) });
       init[idxs[0]] = prevMean;
@@ -440,8 +442,8 @@
     for (var id in res.deck) {
       var r = res.deck[id], dk = db.decks[id];
       if (r.anon || r.games < S.calibMinGames || !dk || dk.needsSeed || dk.autoSeed) continue;
-      var w = r.games / (CONF[dk.conf] || 1);
-      rows.push({ id: id, name: dk.name, units: (r.mean - 3) * S.kappa, usd: r.sd * S.kappa, seed: dk.seed - 3, ssd: S.seedSd * (CONF[dk.conf] || 1), w: w, games: r.games, conf: dk.conf || 'fair' });
+      var w = r.games / (seedSdOf(dk, S) / S.seedSd);
+      rows.push({ id: id, name: dk.name, units: (r.mean - 3) * S.kappa, usd: r.sd * S.kappa, seed: dk.seed - 3, ssd: seedSdOf(dk, S), w: w, games: r.games, conf: dk.conf || 'fair' });
     }
     if (rows.length < S.calibMinDecks) return { ok: false, rows: rows, need: S.calibMinDecks, minGames: S.calibMinGames };
     var sw = 0, su = 0, ss = 0; rows.forEach(function (x) { sw += x.w; su += x.w * x.units; ss += x.w * x.seed; });
@@ -544,7 +546,7 @@
 
   return {
     DEFAULTS: DEFAULTS, settingsOf: settingsOf, fit: fit, predict: predict,
-    labelFor: labelFor, tierOf: tierOf, seedValue: seedValue, keyOf: keyOf,
+    labelFor: labelFor, tierOf: tierOf, seedValue: seedValue, keyOf: keyOf, seedSdOf: seedSdOf, CONF: CONF,
     SKILL_TIERS: SKILL_TIERS, bracketToLogit: bracketToLogit, logitToBracket: logitToBracket, sortedUpdates: sortedUpdates, luck: luck, mullRecorded: mullRecorded, podT: podT, podClass: podClass, learnPodT: learnPodT
   };
 });

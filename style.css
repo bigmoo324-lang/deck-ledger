@@ -169,3 +169,11 @@ a.story-item { cursor: pointer; }
 .day-deck { padding: 6px 0 2px; gap: 6px; align-items: center; }
 .note-line { margin-top: 4px; font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 textarea[data-game-note], textarea[data-dr=note] { width: 100%; min-height: 54px; resize: vertical; }
+.card.adv { padding: 4px 14px 12px; margin: 0 0 12px; }
+.slider { width: 100%; margin: 6px 0 2px; accent-color: var(--accent); }
+.card.adv .scale { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.chips.half { align-items: center; margin-top: -2px; }
+.chips.half .small { margin-right: 2px; }
+.chips.half .chip { padding: 6px 12px; font-size: 13px; }
+.btn.dice { width: auto; margin: 2px 0 8px; }
+.toast.roll { font-size: 18px; font-weight: 600; }

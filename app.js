@@ -156,7 +156,7 @@
   function estStatus(d, res) {
     if (!d || d.anon) return '';
     if (d.needsSeed) return '<span class="pill">not estimated \u00b7 assumed ' + E.labelFor(res.seeds[d.id]) + '</span>';
-    return '<span class="pill accent">your estimate ' + E.labelFor(d.seed) + ' \u00b7 ' + confText(d.conf) + '</span>';
+    return '<span class="pill accent">your estimate ' + seedLabel(d.seed) + estNum(d) + ' \u00b7 ' + estConf(d) + '</span>';
   }
   function conf(sd) { return sd < 0.3 ? 'solid' : sd < 0.5 ? 'fair' : sd < 0.75 ? 'rough' : 'mostly a guess'; }
   function toast(msg) {
@@ -188,8 +188,37 @@
     ['Low', 'Mid', 'High'].forEach(function (t, i) { h += '<button class="chip' + (i === st ? ' on' : '') + '" data-act="st" data-v="' + i + '">' + t + '</button>'; });
     return h + '</div>';
   }
-  function seedFromForm() { return E.seedValue(form.sb || 3, form.st == null ? 1 : form.st); }
-  function seedToForm(seed) { form.sb = clamp(Math.floor(seed), 1, 5); form.st = E.tierOf(seed); }
+  // Thirds are numbered 0..14 across B1 low..B5 high; their centres are 1 + (i + 0.5) / 3.
+  function thirdIdx() { return ((form.sb || 3) - 1) * 3 + (form.st == null ? 1 : form.st); }
+  function thirdVal(i) { return 1 + (i + 0.5) / 3; }
+  function seedFromForm() {
+    if (typeof form.exact === 'number') return form.exact;
+    var i = thirdIdx(), j = form.half === 'up' ? i + 1 : form.half === 'down' ? i - 1 : null;
+    return j != null && j >= 0 && j <= 14 ? (thirdVal(i) + thirdVal(j)) / 2 : thirdVal(i);
+  }
+  function isHalf(v) { var k = v * 3; return Math.abs(k - Math.round(k)) < 1e-6 && v > 1.2 && v < 5.8; } // exactly between two thirds
+  // Shown label for an estimate: halfway points read "B2 mid/high" or "B2 high/B3 low".
+  function seedLabel(v) {
+    if (!isHalf(v)) return E.labelFor(v);
+    var a = E.labelFor(v - 1 / 6), b = E.labelFor(v + 1 / 6);
+    return a.split(' ')[0] === b.split(' ')[0] ? a + '/' + b.split(' ')[1] : a + '/' + b;
+  }
+  // Loads a saved estimate: thirds and halfway points use the chips; anything else (set in Advanced) is kept exact.
+  function seedToForm(seed) {
+    form.half = null;
+    if (isHalf(seed)) { var lo = seed - 1 / 6; form.sb = clamp(Math.floor(lo), 1, 5); form.st = E.tierOf(lo); form.half = 'up'; form.exact = null; return; }
+    form.sb = clamp(Math.floor(seed), 1, 5); form.st = E.tierOf(seed); form.exact = Math.abs(seed - E.seedValue(form.sb, form.st)) > 1e-6 ? seed : null;
+  }
+  function halfChips() {
+    if (typeof form.exact === 'number') return '';
+    var i = thirdIdx(), name = function (j) { return seedLabel(thirdVal(j)); };
+    var h = '<div class="chips half"><span class="small muted">Torn? Go halfway to</span>';
+    if (i > 0) h += '<button class="chip' + (form.half === 'down' ? ' on' : '') + '" data-act="half" data-v="down">' + name(i - 1) + '</button>';
+    if (i < 14) h += '<button class="chip' + (form.half === 'up' ? ' on' : '') + '" data-act="half" data-v="up">' + name(i + 1) + '</button>';
+    return h + '</div>';
+  }
+  function seedSdDefault() { return E.settingsOf(db).seedSd * (E.CONF[form.conf || 'fair'] || 1); }
+  function r2(x) { return Math.round(x * 100) / 100; }
 
 
   var SKILL_LABELS = [['weak', 'Weaker'], ['avg', 'Typical'], ['strong', 'Stronger'], ['very', 'Much stronger']];
@@ -222,17 +251,39 @@
     return ' \u00b7 ' + (d.seedPre ? 'set before ' : 'set ') + esc(d.seedDate) + (prev ? ' (was ' + E.labelFor(prev.seed) + ')' : '');
   }
   function confText(c) { var x = CONF_LABELS.filter(function (l) { return l[0] === (c || 'fair'); })[0]; return x[1].toLowerCase(); }
+  function estConf(d) { return typeof d.seedSd === 'number' ? '\u00b1' + d.seedSd.toFixed(2) + ' brackets' : confText(d.conf); }
+  function estNum(d) { return typeof d.seed === 'number' && !isHalf(d.seed) && Math.abs(d.seed - E.seedValue(clamp(Math.floor(d.seed), 1, 5), E.tierOf(d.seed))) > 1e-6 ? ' (' + d.seed.toFixed(2) + ')' : ''; }
   function seedBlock() {
-    return '<label>How sure are you about this estimate?</label><div class="seg">' + CONF_LABELS.map(function (c) {
-      return '<button class="' + ((form.conf || 'fair') === c[0] ? 'on' : '') + '" data-act="setConf" data-v="' + c[0] + '">' + c[1] + '</button>'; }).join('') + '</div>' +
-      '<label>Your best guess at its strength</label>' + seedChips() + '<p class="small muted">Starting estimate: <b>' + E.labelFor(seedFromForm()) + '</b>.</p>';
+    var v = seedFromForm(), sdv = typeof form.sdx === 'number' ? form.sdx : seedSdDefault();
+    var h = '<label>How sure are you about this estimate?</label><div class="seg">' + CONF_LABELS.map(function (c) {
+      return '<button class="' + (typeof form.sdx !== 'number' && (form.conf || 'fair') === c[0] ? 'on' : '') + '" data-act="setConf" data-v="' + c[0] + '">' + c[1] + '</button>'; }).join('') + '</div>' +
+      '<label>Your best guess at its strength</label>' + seedChips() + halfChips();
+    h += '<p class="small muted">Starting estimate: <b id="seedout">' + seedOut(v, form.adv ? sdv : null) + '</b>.</p>';
+    h += '<button class="small muted" style="padding:2px 0 8px" data-act="seedAdv">' + (form.adv ? 'Hide fine-tuning' : 'Fine-tune\u2026') + (!form.adv && (typeof form.exact === 'number' || typeof form.sdx === 'number') ? ' (in use)' : '') + ' \u25be</button>';
+    if (form.adv) {
+      h += '<div class="card adv">' +
+        '<label>Exact rating: <b id="exactout">' + v.toFixed(2) + '</b></label>' +
+        '<input type="range" class="slider" data-seed="exact" min="1" max="5.99" step="0.01" value="' + v.toFixed(2) + '">' +
+        '<div class="scale"><span>B1</span><span>B2</span><span>B3</span><span>B4</span><span>B5</span></div>' +
+        '<label>Uncertainty: <b id="sdout">\u00b1' + sdv.toFixed(2) + '</b> brackets</label>' +
+        '<input type="range" class="slider" data-seed="sdx" min="0.1" max="1.2" step="0.05" value="' + sdv.toFixed(2) + '">' +
+        '<p class="small muted">About 2 times in 3, the true strength is within this distance of your estimate. The presets are \u00b1' + [ 'solid', 'fair', 'rough'].map(function (c) { return (E.settingsOf(db).seedSd * E.CONF[c]).toFixed(2); }).join(', \u00b1') + '. Smaller means early results move the rating less.</p>' +
+        ((typeof form.exact === 'number' || typeof form.sdx === 'number') ? '<button class="btn sec small" data-act="seedAdvReset">Back to the presets</button>' : '') +
+        '</div>';
+    }
+    return h;
   }
-  function readSeed() { return { seed: seedFromForm(), conf: form.conf || 'fair' }; }
+  function seedOut(v, sd) { return seedLabel(v) + (typeof form.exact === 'number' || sd != null ? ' \u00b7 ' + v.toFixed(2) : '') + (sd != null ? ' \u00b1' + sd.toFixed(2) : ''); }
+  function readSeed() {
+    var sd = typeof form.sdx === 'number' ? r2(form.sdx) : null, conf = form.conf || 'fair';
+    if (sd != null) { var base = E.settingsOf(db).seedSd; conf = sd / base < 0.8 ? 'solid' : sd / base < 1.25 ? 'fair' : 'rough'; } // nearest label, for places that show one
+    return { seed: typeof form.exact === 'number' ? r2(form.exact) : seedFromForm(), conf: conf, sd: sd };
+  }
   // Setting an estimate records when (date and the game counter), so later games can test it fairly.
   function applySeed(deck, sd) {
-    var changed = !!deck.needsSeed || deck.seed !== sd.seed || deck.conf !== sd.conf;
-    if (changed && !deck.needsSeed && deck.seedSeq != null) { deck.seedHist = deck.seedHist || []; deck.seedHist.push({ seed: deck.seed, conf: deck.conf, date: deck.seedDate, pre: deck.seedPre || undefined }); }
-    deck.seed = sd.seed; deck.conf = sd.conf; delete deck.ref;
+    var changed = !!deck.needsSeed || deck.seed !== sd.seed || deck.conf !== sd.conf || (deck.seedSd == null ? null : deck.seedSd) !== sd.sd;
+    if (changed && !deck.needsSeed && deck.seedSeq != null) { deck.seedHist = deck.seedHist || []; deck.seedHist.push({ seed: deck.seed, conf: deck.conf, sd: deck.seedSd, date: deck.seedDate, pre: deck.seedPre || undefined }); }
+    deck.seed = sd.seed; deck.conf = sd.conf; if (sd.sd != null) deck.seedSd = sd.sd; else delete deck.seedSd; delete deck.ref;
     if (changed) { deck.seedDate = today(); deck.seedSeq = db.seq; delete deck.seedPre; }
   }
 
@@ -370,7 +421,7 @@
       '<h2>Versions</h2>' + vers +
       '<div class="card"><div class="row"><div class="grow"><div class="name">Original build</div><div class="sub">Rating of the deck before any logged update</div></div><div class="rate"><b>' + E.labelFor(v0.mean) + '</b><span>' + v0.mean.toFixed(2) + ' ±' + v0.sd.toFixed(1) + '</span></div></div></div>' +
       (d.needsSeed ? '<div class="card"><div class="row"><div class="grow"><div class="name">Not estimated by you</div><div class="sub">Starting point assumed from ' + (WHY[(res.seeds.__why || {})[d.id]] || 'defaults') + '</div></div><div class="rate"><b>' + E.labelFor(res.seeds[d.id]) + '</b><span>' + res.seeds[d.id].toFixed(2) + '</span></div></div></div>' :
-      '<div class="card"><div class="row"><div class="grow"><div class="name">Your estimate</div><div class="sub">' + confText(d.conf) + ' \u00b7 the starting point before results' + estDateText(d) + '</div></div><div class="rate"><b>' + E.labelFor(d.seed) + '</b><span>' + d.seed.toFixed(2) + '</span></div></div></div>') +
+      '<div class="card"><div class="row"><div class="grow"><div class="name">Your estimate</div><div class="sub">' + estConf(d) + ' \u00b7 the starting point before results' + estDateText(d) + '</div></div><div class="rate"><b>' + seedLabel(d.seed) + '</b><span>' + d.seed.toFixed(2) + '</span></div></div></div>') +
       lazyChart('deck', d.id, function () { return deckChart(d); }) +
       (recent ? '<h2>Recent games</h2>' + recent + (r.games > 3 ? '<button class="btn sec" data-act="gamesFor" data-d="' + d.id + '" data-title="' + esc(d.name) + '">All ' + r.games + ' games</button>' : '') : '') +
       '<button class="btn sec" data-act="open" data-name="editdeck" data-id="' + d.id + '">Edit deck</button>' };
@@ -392,7 +443,7 @@
   V.update = function () {
     var d = db.decks[route.id]; if (!d) return notFound();
     var s = S(), est = F().deck[d.id].mean;
-    if (form.cards == null) { form.cards = 10; form.dir = 'same'; form.date = today(); form.goalOn = false; seedToForm(est); }
+    if (form.cards == null) { form.cards = 10; form.dir = 'same'; form.date = today(); form.goalOn = false; seedToForm(est); form.exact = null; form.half = null; }
     var intent = form.goalOn
       ? '<label>Where are you aiming for it to land?</label>' + seedChips() +
         '<button class="btn sec small" data-act="toggleGoal">Never mind, just say stronger or weaker</button>'
@@ -458,7 +509,7 @@
 
   V.editdeck = function () {
     var d = db.decks[route.id]; if (!d) return notFound();
-    if (form.name == null) { form.name = d.name; form.commander = d.commander || ''; form.owner = d.ownerId || ''; seedToForm(d.needsSeed ? F().seeds[d.id] : d.seed); form.conf = d.needsSeed ? 'rough' : (d.conf || 'fair'); form.seedTouched = false; }
+    if (form.name == null) { form.name = d.name; form.commander = d.commander || ''; form.owner = d.ownerId || ''; seedToForm(d.needsSeed ? F().seeds[d.id] : d.seed); form.conf = d.needsSeed ? 'rough' : (d.conf || 'fair'); form.sdx = !d.needsSeed && typeof d.seedSd === 'number' ? d.seedSd : null; if (d.needsSeed) { form.exact = null; form.half = null; } form.adv = typeof form.exact === 'number' || typeof form.sdx === 'number'; form.seedTouched = false; }
     var players = Object.keys(db.players).map(function (k) { return db.players[k]; }).filter(function (p) { return !p.anon; });
     var games = F().deck[d.id].games;
     return { title: 'Edit deck', back: true, body:
@@ -1018,7 +1069,7 @@
     return { editId: g.id, date: g.date, winner: g.winner, note: g.note || '', feels: feels, est: est, rev: db.rev, seats: g.seats.map(function (s) {
       var pl = db.players[s.p], dk = db.decks[s.d];
       var o = { p: pl && pl.anon ? 'guest' : s.p, d: dk && dk.anon ? { anonSeed: dk.seed, keep: true } : s.d, origP: s.p, origD: s.d };
-      if (s.first) o.first = true; if (s.mull) o.mull = s.mull; if (s.closeKeep) o.closeKeep = true; if (s.closeShip) o.closeShip = true; return o;
+      if (s.first) o.first = true; if (s.firstRandom) o.firstRandom = true; if (s.mull) o.mull = s.mull; if (s.closeKeep) o.closeKeep = true; if (s.closeShip) o.closeShip = true; return o;
     }) };
   }
   function ctxGid() { return route.name === 'game' ? route.id : route.gid; }
@@ -1036,7 +1087,7 @@
       if (w.editId && d && typeof d === 'object' && d.keep && s.origD && db.decks[s.origD] && db.decks[s.origD].anon) d = s.origD;
       else if (!d) { var id0 = uid(); db.decks[id0] = { id: id0, name: 'Unknown deck', ownerId: p, anon: true, autoSeed: true, seed: 3.5, updates: [], created: Date.now() }; d = id0; }
       else if (typeof d === 'object') { var id = uid(); db.decks[id] = { id: id, name: 'Unknown deck', ownerId: p, anon: true, seed: d.anonSeed, updates: [], created: Date.now() }; d = id; }
-      var out = { p: p, d: d }; if (s.first) out.first = true; if (s.mull > 0) out.mull = s.mull; if (s.closeKeep) out.closeKeep = true; if (s.closeShip && s.mull > 0) out.closeShip = true; return out;
+      var out = { p: p, d: d }; if (s.first) out.first = true; if (s.first && s.firstRandom) out.firstRandom = true; if (s.mull > 0) out.mull = s.mull; if (s.closeKeep) out.closeKeep = true; if (s.closeShip && s.mull > 0) out.closeShip = true; return out;
     });
   }
   // the deck's rating when a tap is first made is what the tap compares against; later changes keep it
@@ -1100,7 +1151,8 @@
   }
   function subRows(w, gid) {
     var a = gid ? ' data-gid="' + gid + '"' : '';
-    return '<button class="card navrow" data-act="sub" data-name="luck"' + a + '><div class="grow"><div class="name">First &amp; mulligans</div><div class="sub">' + luckSummary(w) + '</div></div><span class="chev">›</span></button>' +
+    return (!gid && !w.seats.some(function (s) { return s.first; }) ? '<button class="btn sec small dice" data-act="randFirst">\ud83c\udfb2 Pick who goes first</button>' : '') +
+      '<button class="card navrow" data-act="sub" data-name="luck"' + a + '><div class="grow"><div class="name">First &amp; mulligans</div><div class="sub">' + luckSummary(w) + (w.seats.some(function (s) { return s.first && s.firstRandom; }) ? ' \u00b7 \ud83c\udfb2 picked at random' : '') + '</div></div><span class="chev">›</span></button>' +
       (S().askFeel ? '<button class="card navrow" data-act="sub" data-name="felt"' + a + '><div class="grow"><div class="name">How the decks felt</div><div class="sub">' + feltSummary(w) + '</div></div><span class="chev">›</span></button>' : '');
   }
   V.game = function () {
@@ -1229,7 +1281,8 @@
     var w = cur(); if (!w) return notFound();
     var anyFirst = w.seats.some(function (s) { return s.first; });
     var first = '<div class="chips">' + w.seats.map(function (s, i) { return '<button class="chip' + (s.first ? ' on' : '') + '" data-act="setFirst" data-i="' + i + '">' + esc(seatTitle(s, i)) + '</button>'; }).join('') +
-      '<button class="chip' + (anyFirst ? '' : ' on') + '" data-act="setFirst" data-i="-1">Not sure</button></div>';
+      '<button class="chip' + (anyFirst ? '' : ' on') + '" data-act="setFirst" data-i="-1">Not sure</button></div>' +
+      (w === draft ? '<button class="btn sec small dice" data-act="randFirst">\ud83c\udfb2 ' + (anyFirst ? 'Pick again at random' : 'Pick at random') + '</button>' : '');
     var mull = '<div class="card">' + w.seats.map(function (s, i) {
       var m = Math.min(s.mull || 0, 3);
       var close = s.p && s.p === myId() ? '<div class="chips close-row"><span class="small muted">Close call:</span>' +
@@ -1520,8 +1573,11 @@
   A.back = function () { if (!popHist(back)) back(); };
   A.open = function (d) { var p = {}; if (d.id) p.id = d.id; if (d.date) p.date = d.date; if (d.kind) p.kind = d.kind; if (d.owner) p.owner = d.owner; nav(d.name, p); };
   A.deckFilter = function (d) { ui.deckFilter = d.v; render(); };
-  A.sb = function (d) { form.sb = +d.v; form.seedTouched = true; render(); };
-  A.st = function (d) { form.st = +d.v; form.seedTouched = true; render(); };
+  A.sb = function (d) { form.sb = +d.v; form.exact = null; form.half = null; form.seedTouched = true; render(); };
+  A.st = function (d) { form.st = +d.v; form.exact = null; form.half = null; form.seedTouched = true; render(); };
+  A.half = function (d) { form.half = form.half === d.v ? null : d.v; form.exact = null; form.seedTouched = true; render(); };
+  A.seedAdv = function () { form.adv = !form.adv; render(); };
+  A.seedAdvReset = function () { if (typeof form.exact === 'number') seedToForm(E.seedValue(clamp(Math.floor(form.exact), 1, 5), E.tierOf(form.exact))); form.exact = null; form.half = null; form.sdx = null; form.seedTouched = true; render(); };
   A.setDir = function (d) { form.dir = d.v; render(); };
   A.closeSheet = function (d, el, e) { if (e.target === el) { var fn = function () { sheetGone(); render(); }; if (!popHist(fn)) fn(); } };
 
@@ -1597,7 +1653,7 @@
     var x = db.decks[d.id], played = (F().deck[d.id] || {}).games || 0;
     if (!x.needsSeed && form.seedTouched && played > 0) {
       var nsd = readSeed(d.id);
-      if ((nsd.seed !== x.seed || nsd.conf !== x.conf) && !confirm('This deck has ' + played + ' game' + (played === 1 ? '' : 's') + ' logged. If you are changing the estimate because of how those games went, that counts them twice: they already move its rating. Change it anyway (for example, because you have seen the list)?')) return;
+      if ((nsd.seed !== x.seed || nsd.conf !== x.conf || nsd.sd !== (x.seedSd == null ? null : x.seedSd)) && !confirm('This deck has ' + played + ' game' + (played === 1 ? '' : 's') + ' logged. If you are changing the estimate because of how those games went, that counts them twice: they already move its rating. Change it anyway (for example, because you have seen the list)?')) return;
     }
     x.name = name; x.commander = (form.commander || '').trim() || undefined; x.ownerId = form.owner || null;
     setArt(x, form.pick && (form.pick.commander || form.pick.name));
@@ -1605,14 +1661,14 @@
     save(); back();
   };
   A.reviewFilter = function (d) { ui.reviewFilter = d.v; form = {}; render(true); };
-  A.reviewSave = function (d) { var x = db.decks[d.id]; if (!x) return; ui.reviewUndo = { id: x.id, seed: x.seed, conf: x.conf, needsSeed: !!x.needsSeed, label: x.name }; applySeed(x, readSeed()); delete x.needsSeed; save(); form = {}; render(true); };
-  A.reviewUndo = function () { var u = ui.reviewUndo; if (!u) return; var x = db.decks[u.id]; if (x) { x.seed = u.seed; x.conf = u.conf; if (u.needsSeed) x.needsSeed = true; save(); } ui.reviewUndo = null; if (ui.reviewSkipped) delete ui.reviewSkipped[u.id]; form = {}; toast('Undone'); render(true); };
+  A.reviewSave = function (d) { var x = db.decks[d.id]; if (!x) return; ui.reviewUndo = { id: x.id, seed: x.seed, conf: x.conf, sd: x.seedSd, needsSeed: !!x.needsSeed, label: x.name }; applySeed(x, readSeed()); delete x.needsSeed; save(); form = {}; render(true); };
+  A.reviewUndo = function () { var u = ui.reviewUndo; if (!u) return; var x = db.decks[u.id]; if (x) { x.seed = u.seed; x.conf = u.conf; if (u.sd != null) x.seedSd = u.sd; else delete x.seedSd; if (u.needsSeed) x.needsSeed = true; save(); } ui.reviewUndo = null; if (ui.reviewSkipped) delete ui.reviewSkipped[u.id]; form = {}; toast('Undone'); render(true); };
   A.reviewSkip = function (d) { ui.reviewSkipped = ui.reviewSkipped || {}; ui.reviewSkipped[d.id] = 1; form = {}; render(true); };
   A.reviewLeave = function (d) { var x = db.decks[d.id]; if (x) { x.reviewed = true; save(); } form = {}; render(true); };
   A.ctl = function (d) { var st = ui[d.k]; if (!st) return; st[d.f] = d.f === 'min' ? +d.v : d.f === 'retired' || d.f === 'open' ? d.v === '1' : d.v; render(); };
   A.sheetSort = function (d) { ui.sheetSort = d.v; render(); };
   A.clearSearch = function (d) { if (ui.search) delete ui.search[d.k]; render(); };
-  A.setConf = function (d) { form.conf = d.v; form.seedTouched = true; render(); };
+  A.setConf = function (d) { form.conf = d.v; form.sdx = null; form.seedTouched = true; render(); };
   A.setSkill = function (d) { form.skill = d.v; render(); };
   A.dlOff = function () { form.dlOn = false; render(); };
   A.dlb = function (d) { form.dlOn = true; form.dlb = +d.v; if (form.dlt == null) form.dlt = 1; render(); };
@@ -1660,9 +1716,9 @@
   };
   A.useDeck = function (d) { var w = cur(); if (!w) return; w.seats[sheet.seat].d = d.id; sheet.dirty = true; endSheet('Deck changed'); };
   A.showAllDecks = function () { sheet.showAll = true; render(); };
-  A.deckUnknown = function () { sheet.mode = 'unknown'; form.sb = 3; form.st = 1; render(); };
+  A.deckUnknown = function () { sheet.mode = 'unknown'; form.sb = 3; form.st = 1; form.exact = null; form.half = null; render(); };
   A.useUnknown = function () { var w = cur(); if (!w) return; w.seats[sheet.seat].d = { anonSeed: seedFromForm() }; sheet.dirty = true; endSheet('Deck changed'); };
-  A.deckNew = function () { sheet.mode = 'new'; form.sb = 3; form.st = 1; form.newName = ''; form.conf = 'fair'; render(); };
+  A.deckNew = function () { sheet.mode = 'new'; form.sb = 3; form.st = 1; form.exact = null; form.half = null; form.sdx = null; form.adv = false; form.newName = ''; form.conf = 'fair'; render(); };
   A.newDeckSave = function () {
     var name = (form.newName || '').trim(); if (!name) { toast('Enter a deck name'); return; }
     var w = cur(), p = w.seats[sheet.seat].p, dup = findDupDeck(p, name, null);
@@ -1698,7 +1754,23 @@
   };
   A.bringMode = function (d) { db.settings.bringMode = d.v; save(); render(); };
   A.bringPick = function (d) { var me = myId(), s = draft && draft.seats.find(function (x) { return x.p === me; }); if (s) s.d = d.id; back(); };
-  A.setFirst = function (d) { var w = cur(); if (!w) return; var i = +d.i; w.seats.forEach(function (s, j) { if (j === i) s.first = true; else delete s.first; }); changed(w, 'First player changed'); render(); };
+  // Random first player: a fair pick (crypto RNG) among all seats, with a short roll so the table can watch.
+  function randIdx(n) { try { var a = new Uint32Array(1), lim = Math.floor(4294967296 / n) * n; do { crypto.getRandomValues(a); } while (a[0] >= lim); return a[0] % n; } catch (e) { return Math.floor(Math.random() * n); } }
+  A.randFirst = function () {
+    var w = cur(); if (!w || w !== draft || ui.rolling) return;
+    var idx = w.seats.map(function (s, i) { return i; }); // a seat with nobody picked yet is a guest, and still plays
+    var pick = idx[randIdx(idx.length)], steps = 9, k = 0, start = randIdx(idx.length);
+    var old = document.querySelector('.toast'); if (old) old.remove();
+    var t = document.createElement('div'); t.className = 'toast roll'; document.body.appendChild(t); ui.rolling = true;
+    var tick = function () {
+      if (k < steps) { var j = idx[(start + k) % idx.length]; t.textContent = '\ud83c\udfb2 ' + seatTitle(w.seats[j], j); k++; setTimeout(tick, 60 + k * 12); return; }
+      t.remove(); ui.rolling = false;
+      w.seats.forEach(function (s, j) { if (j === pick) { s.first = true; s.firstRandom = true; } else { delete s.first; delete s.firstRandom; } });
+      changed(w, 'First player picked'); render(); toast('\ud83c\udfb2 ' + seatTitle(w.seats[pick], pick) + ' goes first');
+    };
+    tick();
+  };
+  A.setFirst = function (d) { var w = cur(); if (!w) return; var i = +d.i; w.seats.forEach(function (s, j) { delete s.firstRandom; if (j === i) s.first = true; else delete s.first; }); changed(w, 'First player changed'); render(); };
   A.setMull = function (d) { var w = cur(), s = w && w.seats[+d.i]; if (!s) return; if (+d.v > 0) s.mull = +d.v; else { delete s.mull; delete s.closeShip; } changed(w, 'Mulligans changed'); render(); };
   // your own close calls: a keep or a ship you nearly decided the other way (Stats compares how they went)
   A.setClose = function (d) { var w = cur(), s = w && w.seats[+d.i]; if (!s || (d.v !== 'closeKeep' && d.v !== 'closeShip')) return; if (s[d.v]) delete s[d.v]; else s[d.v] = true; changed(w, 'Close call changed'); render(); };
@@ -1838,11 +1910,19 @@
     if (t.dataset.cmd) { if (form.pick) delete form.pick[t.dataset.f]; if (CMD) updateSuggest(t); else loadCommanders(function () { updateSuggest(t); }); }
     if (t.dataset.search) { ui.search = ui.search || {}; ui.search[t.dataset.search] = t.value; ui.focusSearch = t.dataset.search; render(); }
     if (t.dataset.s === 'kappa') { var kv = parseFloat(t.value), kn = document.getElementById('kapnote'); if (kn && isFinite(kv) && kv > 0) kn.innerHTML = kappaNote(kv); }
+    if (t.dataset.seed) {
+      var sv = parseFloat(t.value); if (!isFinite(sv)) return;
+      form[t.dataset.seed] = sv; form.seedTouched = true; if (t.dataset.seed === 'exact') form.half = null;
+      var sdNow = typeof form.sdx === 'number' ? form.sdx : seedSdDefault(), v0 = seedFromForm();
+      var o1 = document.getElementById('exactout'), o2 = document.getElementById('sdout'), o3 = document.getElementById('seedout');
+      if (o1) o1.textContent = v0.toFixed(2); if (o2) o2.textContent = '\u00b1' + sdNow.toFixed(2); if (o3) o3.textContent = seedOut(v0, sdNow);
+    }
     if (t.dataset.dr && draft) { draft[t.dataset.dr] = t.value; if (t.dataset.dr === 'date') draft.dateSet = true; draft.touched = true; persistDraft(); }
     if (route.name === 'update' && t.dataset.f === 'cards') { var n = document.getElementById('upnote'); if (n && db.decks[route.id]) n.innerHTML = updateNote(db.decks[route.id]); }
   });
   document.addEventListener('change', function (e) {
     var t = e.target;
+    if (t.dataset.seed) { if (typeof form.exact === 'number') { form.sb = clamp(Math.floor(form.exact), 1, 5); form.st = E.tierOf(form.exact); } render(); return; } // sync the chips and presets once the slider is let go
     if (t.dataset.s) {
       var v = parseFloat(t.value);
       if (isFinite(v) && v > 0) { db.settings[t.dataset.s] = v; save(); } else { delete db.settings[t.dataset.s]; save(); }

@@ -29,11 +29,18 @@ Duplicate decks: creating a deck whose name or commander matches one its owner a
 
 A "patch" file (it has `"deckLedgerPatch": 1` at the top) fills in who went first and mulligans on games you already have, matched by game and player. Import it like a backup. It only fills blanks: a game where you have recorded either yourself keeps your values, and nothing else changes, so importing it again is harmless.
 
+## Who goes first
+On a new game, 🎲 Pick who goes first (also on First & mulligans) picks a seat at random, guests included, after a short roll so the table can watch. Games where first was picked this way are marked (firstRandom on that seat); choosing first by hand clears the mark.
+
 ## Table size
 In 4- and 5-player pods the gaps between seats count for less than in 3-player pods (3-player is the reference). The app learns by how much in the background (`worker.js`): it predicts each big-pod game from all the others and finds the factor that makes those predictions honest, starting from "no difference". It re-learns after every five new 4-player or three new 5+-player games. 6+-player pods share the 5-player factor. Stats shows the learned values; More > Luck and table size switches it off.
 
 ## Estimates and hindsight
 Each estimate records when it was set (estimates made before this feature are stamped the first time the new version opens). Editing the estimate of a deck you have played against asks first: results are already in its rating, so only change it for something new you have learned, such as the list. Stats > Fresh test of your estimates scores your estimates on games logged after they were set, which no hindsight can touch.
+
+Torn between two neighbouring thirds? After picking one, tap "Torn? Go halfway to" and the other: the estimate goes exactly in between (e.g. B2 high/B3 low = 3.00). Keep the usual confidence; being torn between neighbours adds very little uncertainty.
+
+Fine-tune…, under the bracket chips, sets an exact rating (to 0.01) and your own uncertainty in brackets (the presets are about ±0.21 know it well, ±0.35 fairly sure, ±0.53 rough guess, with the default settings). Tapping a bracket, third or preset button goes back to the presets. A deck with a custom value shows it on its page, e.g. "B2 high (2.70) · ±0.25 brackets".
 
 ## Which deck should I bring?
 On the Log a game screen, once you and at least one opponent are seated, "Which of my decks fits this table?" ranks your decks: by win chance (decks and players), or by deck power only (rating gap to the table's average deck, ignoring who is playing). Unknown opponent decks use the player's usual level, else the average of their decks. Tap a deck to put it in your seat.
