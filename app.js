@@ -2,6 +2,7 @@
 (function () {
   'use strict';
   var E = window.Engine;
+  var VERSION = '3.32'; // shown at the bottom of More
   var KEY = 'deckledger.v1', PREV = 'deckledger.prev';
   function snapshot(reason) { try { if (Object.keys(db.players).length) localStorage.setItem(PREV, JSON.stringify({ at: Date.now(), reason: reason, db: db })); } catch (e) { /* ignore */ } }
   function prevSnapshot() { try { var r = localStorage.getItem(PREV); return r ? JSON.parse(r) : null; } catch (e) { return null; } }
@@ -1510,7 +1511,7 @@
       '<button class="btn sec" data-act="resetModel">Reset model settings</button>' +
       '<h2>Danger zone</h2><button class="btn danger" data-act="eraseAll">Erase everything</button>' +
       (function () { var pv = prevSnapshot(); if (!pv) return ''; var n = pv.db && pv.db.games ? pv.db.games.length : 0; return '<button class="btn sec" data-act="restorePrev">Restore data from before the last ' + esc(pv.reason) + ' (' + n + ' games, ' + new Date(pv.at).toLocaleString() + ')</button>'; })() +
-      '<p class="muted small">Deck Ledger · data stored on this device only.</p>' };
+      '<p class="muted small">Deck Ledger v' + VERSION + ' · data stored on this device only.</p>' };
   };
 
   function calibNote(cal) {
