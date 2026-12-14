@@ -17,6 +17,29 @@
     Object.keys(o.players || {}).forEach(function (k) { if (o.players[k].anon && !rp[k]) delete o.players[k]; });
     Object.keys(o.decks || {}).forEach(function (k) { if (o.decks[k].anon && !rd[k]) delete o.decks[k]; });
   }
+  // ---- December 2026 brackets. Data before then was on the original scale; it is converted once, on load or
+  // import, through a fixed mapping fitted to the owner's own calls on where his decks moved: the bottom of old B3
+  // (below 3.15) joins B2, the rest of old B3 low-mid is new B3, old B3 high + old B4 low is new B4, and old B4 mid
+  // upwards and cEDH is new B5. Spreads (estimate uncertainty, update nudges) scale with the local stretch.
+  var SCALE_K = [[1, 1], [2, 2], [3.15, 3], [11 / 3, 4], [13 / 3, 5], [6, 6]]; // [old, new]
+  function pwl(v, a, b) { // piecewise-linear through SCALE_K, column a -> column b, straight beyond the ends
+    var K = SCALE_K, i = 1; while (i < K.length - 1 && v > K[i][a]) i++;
+    var p = K[i - 1], q = K[i]; return p[b] + (v - p[a]) * (q[b] - p[b]) / (q[a] - p[a]);
+  }
+  function oldToNew(v) { return typeof v === 'number' && isFinite(v) ? pwl(v, 0, 1) : v; }
+  function stretchAt(v) { return (pwl(v + 1e-4, 0, 1) - pwl(v - 1e-4, 0, 1)) / 2e-4; }
+  function toDec2026(o) {
+    Object.keys(o.decks).forEach(function (k) {
+      var d = o.decks[k], s0 = d.seed;
+      if (typeof d.seedSd === 'number' && typeof s0 === 'number') d.seedSd = Math.round(d.seedSd * stretchAt(s0) * 1000) / 1000;
+      (d.seedHist || []).forEach(function (h) { if (typeof h.sd === 'number' && typeof h.seed === 'number') h.sd = Math.round(h.sd * stretchAt(h.seed) * 1000) / 1000; h.seed = oldToNew(h.seed); });
+      (d.updates || []).forEach(function (u) { if (typeof u.shift === 'number' && typeof s0 === 'number') u.shift *= stretchAt(s0); u.goal = oldToNew(u.goal); });
+      d.seed = oldToNew(s0);
+    });
+    Object.keys(o.players).forEach(function (k) { var p = o.players[k]; if (typeof p.deckLevel === 'number') p.deckLevel = oldToNew(p.deckLevel); });
+    o.games.forEach(function (g) { (g.feels || []).forEach(function (f) { f.est = oldToNew(f.est); }); });
+    o.settings.scale = 'dec2026';
+  }
   function normalize(d) {
     var o = blank();
     if (!d || typeof d !== 'object') return o;
@@ -25,6 +48,7 @@
     Object.keys(o.decks).forEach(function (k) { var dk = o.decks[k]; dk.updates = dk.updates || []; delete dk.ref; if (dk.anon && /^x\d{4}$/.test(dk.id) && dk.seed === 3.5 && dk.autoSeed == null) dk.autoSeed = true; });
     o.games.forEach(function (g) { g.feels = g.feels || []; });
     pruneGuestsIn(o);
+    if (o.settings.scale !== 'dec2026') toDec2026(o);
     var mx = o.seq;
     o.games.forEach(function (g) { if (g.seq >= mx) mx = g.seq + 1; });
     Object.keys(o.decks).forEach(function (k) { o.decks[k].updates.forEach(function (u) { if (u.seq >= mx) mx = u.seq + 1; }); });
@@ -34,7 +58,16 @@
     return o;
   }
   function load() {
-    try { var raw = localStorage.getItem(KEY); if (raw) return normalize(JSON.parse(raw)); } catch (e) { /* fall through */ }
+    try {
+      var raw = localStorage.getItem(KEY); if (!raw) return blank();
+      var d = JSON.parse(raw);
+      if (!d.settings || d.settings.scale !== 'dec2026') { // first open after the December 2026 change: keep the original, and convert any game in progress too
+        try { if (!localStorage.getItem(KEY + '.preDec2026')) localStorage.setItem(KEY + '.preDec2026', raw); } catch (e2) { /* storage full: carry on */ }
+        try { var dr = localStorage.getItem('deckledger.draft'); if (dr) { var dj = JSON.parse(dr); (dj && dj.seats || []).forEach(function (st) { if (st.d && typeof st.d === 'object') st.d.anonSeed = oldToNew(st.d.anonSeed); }); localStorage.setItem('deckledger.draft', JSON.stringify(dj)); } } catch (e3) { /* ignore */ }
+      }
+      var o = normalize(d); if (raw.indexOf('"scale":"dec2026"') < 0) { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch (e4) { /* ignore */ } }
+      return o;
+    } catch (e) { /* fall through */ }
     return blank();
   }
   var db = load();
@@ -95,6 +128,14 @@
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function clamp(x, a, b) { return Math.min(b, Math.max(a, x)); }
   function sgn(x) { return (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(2); }
+  // ---- Shown scale. Everything is stored on the December 2026 brackets; Settings can show the old labels instead.
+  function newScale() { return !db || !db.settings || db.settings.bracketScale !== 'old'; }
+  function toD(v) { return typeof v !== 'number' || newScale() ? v : pwl(v, 1, 0); }   // stored -> shown
+  function fromD(v) { return typeof v !== 'number' || newScale() ? v : pwl(v, 0, 1); } // shown -> stored
+  function slopeD(v) { return newScale() ? (toD(v + 1e-4) - toD(v - 1e-4)) / 2e-4 : 1; } // shown units per model unit near v
+  function lab(v) { return E.labelFor(toD(v)); }
+  function num(v) { return toD(v).toFixed(2); }
+  function sdD(v, sd, dp) { return (sd * slopeD(v)).toFixed(dp == null ? 2 : dp); }
   function myId() { var m = db.settings.me; return m && db.players[m] ? m : null; }
   function pName(id) { var p = db.players[id]; return id === 'guest' ? 'Guest' : p ? (p.anon ? 'Guest' : p.name) : '?'; }
   function dName(d) {
@@ -152,11 +193,11 @@
   }
   function dLink(id, cls) { var d = db.decks[id]; if (!d || d.anon) return esc(dName(id)); return '<a class="lnk' + (cls ? ' ' + cls : '') + '" data-act="open" data-name="deck" data-id="' + id + '">' + esc(d.name) + '</a>'; }
   function cmdrText(d) { return d && d.commander && d.commander !== d.name ? d.commander : ''; }
-  var WHY = { owner: 'owner\u2019s usual level', declared: 'owner\u2019s Playgroup bracket', ownerAvg: 'average of owner\u2019s estimated decks', table: 'your deck\u2019s level at the table', 'default': 'no information, B3 mid' };
+  var WHY = { owner: 'owner\u2019s usual level', declared: 'owner\u2019s Playgroup bracket', ownerAvg: 'average of owner\u2019s estimated decks', table: 'your deck\u2019s level at the table', 'default': 'no information' };
   function estStatus(d, res) {
     if (!d || d.anon) return '';
-    if (d.needsSeed) return '<span class="pill">not estimated \u00b7 assumed ' + E.labelFor(res.seeds[d.id]) + '</span>';
-    return '<span class="pill accent">your estimate ' + seedLabel(d.seed) + estNum(d) + ' \u00b7 ' + estConf(d) + '</span>';
+    if (d.needsSeed) return '<span class="pill">not estimated \u00b7 assumed ' + lab(res.seeds[d.id]) + '</span>';
+    return '<span class="pill accent">your estimate ' + seedLabel(toD(d.seed)) + estNum(d) + ' \u00b7 ' + estConf(d) + '</span>';
   }
   function conf(sd) { return sd < 0.3 ? 'solid' : sd < 0.5 ? 'fair' : sd < 0.75 ? 'rough' : 'mostly a guess'; }
   function toast(msg) {
@@ -165,7 +206,7 @@
     setTimeout(function () { t.remove(); }, 2400);
   }
   function rangeBar(mean, sd, big) {
-    var lo = clamp((mean - sd - 1) / 5 * 100, 0, 100), hi = clamp((mean + sd - 1) / 5 * 100, 0, 100), pos = clamp((mean - 1) / 5 * 100, 0, 100);
+    var lo = clamp((toD(mean - sd) - 1) / 5 * 100, 0, 100), hi = clamp((toD(mean + sd) - 1) / 5 * 100, 0, 100), pos = clamp((toD(mean) - 1) / 5 * 100, 0, 100);
     return '<div class="range' + (big ? ' big' : '') + '"><div class="band" style="left:' + lo + '%;width:' + Math.max(hi - lo, 1) + '%"></div><div class="dot" style="left:' + pos + '%"></div></div>' +
       (big ? '<div class="scale"><span>B1</span><span>B2</span><span>B3</span><span>B4</span><span>B5</span></div>' : '');
   }
@@ -205,6 +246,7 @@
   }
   // Loads a saved estimate: thirds and halfway points use the chips; anything else (set in Advanced) is kept exact.
   function seedToForm(seed) {
+    form.origSeed = seed; seed = toD(seed); form.origDisp = seed; // an untouched estimate saves back exactly as it was
     form.half = null;
     if (isHalf(seed)) { var lo = seed - 1 / 6; form.sb = clamp(Math.floor(lo), 1, 5); form.st = E.tierOf(lo); form.half = 'up'; form.exact = null; return; }
     form.sb = clamp(Math.floor(seed), 1, 5); form.st = E.tierOf(seed); form.exact = Math.abs(seed - E.seedValue(form.sb, form.st)) > 1e-6 ? seed : null;
@@ -217,7 +259,7 @@
     if (i < 14) h += '<button class="chip' + (form.half === 'up' ? ' on' : '') + '" data-act="half" data-v="up">' + name(i + 1) + '</button>';
     return h + '</div>';
   }
-  function seedSdDefault() { return E.settingsOf(db).seedSd * (E.CONF[form.conf || 'fair'] || 1); }
+  function seedSdDefault() { return E.settingsOf(db).seedSd * (E.CONF[form.conf || 'fair'] || 1) * slopeD(fromD(seedFromForm())); } // in shown units
   function r2(x) { return Math.round(x * 100) / 100; }
 
 
@@ -239,8 +281,12 @@
     h += '<p class="small muted">Used for decks of theirs you never estimated, including games you were not in. Without it the app uses the average of their decks you have estimated (three or more), else the table level. If someone always brings weaker or stronger decks than the table, set this, or their results get blamed on their piloting instead.</p>';
     return h;
   }
-  function readDeckLevel() { return form.dlOn ? E.seedValue(form.dlb || 3, form.dlt == null ? 1 : form.dlt) : null; }
-  function loadDeckLevel(p) { if (typeof p.deckLevel === 'number') { form.dlOn = true; form.dlb = clamp(Math.floor(p.deckLevel), 1, 5); form.dlt = E.tierOf(p.deckLevel); } else { form.dlOn = false; form.dlb = 3; form.dlt = 1; } }
+  function readDeckLevel() {
+    if (!form.dlOn) return null;
+    if (form.dlOrig != null && form.dlb === form.dlOrigB && form.dlt === form.dlOrigT) return form.dlOrig; // unchanged: keep exactly
+    return fromD(E.seedValue(form.dlb || 3, form.dlt == null ? 1 : form.dlt));
+  }
+  function loadDeckLevel(p) { if (typeof p.deckLevel === 'number') { var v = toD(p.deckLevel); form.dlOn = true; form.dlb = clamp(Math.floor(v), 1, 5); form.dlt = E.tierOf(v); form.dlOrig = p.deckLevel; form.dlOrigB = form.dlb; form.dlOrigT = form.dlt; } else { form.dlOn = false; form.dlb = 3; form.dlt = 1; form.dlOrig = null; } }
   function applySkill(pl) { pl.skill = form.skill || 'avg'; pl.skillConf = form.skillConf || 'fair'; var dl = readDeckLevel(); if (dl != null) pl.deckLevel = dl; else delete pl.deckLevel; }
   function skillText(p) { var x = SKILL_LABELS.filter(function (l) { return l[0] === (p.skill || 'avg'); })[0]; return x[1].toLowerCase(); }
 
@@ -248,11 +294,11 @@
   function estDateText(d) {
     if (!d.seedDate) return '';
     var prev = d.seedHist && d.seedHist.length ? d.seedHist[d.seedHist.length - 1] : null;
-    return ' \u00b7 ' + (d.seedPre ? 'set before ' : 'set ') + esc(d.seedDate) + (prev ? ' (was ' + E.labelFor(prev.seed) + ')' : '');
+    return ' \u00b7 ' + (d.seedPre ? 'set before ' : 'set ') + esc(d.seedDate) + (prev ? ' (was ' + seedLabel(toD(prev.seed)) + ')' : '');
   }
   function confText(c) { var x = CONF_LABELS.filter(function (l) { return l[0] === (c || 'fair'); })[0]; return x[1].toLowerCase(); }
-  function estConf(d) { return typeof d.seedSd === 'number' ? '\u00b1' + d.seedSd.toFixed(2) + ' brackets' : confText(d.conf); }
-  function estNum(d) { return typeof d.seed === 'number' && !isHalf(d.seed) && Math.abs(d.seed - E.seedValue(clamp(Math.floor(d.seed), 1, 5), E.tierOf(d.seed))) > 1e-6 ? ' (' + d.seed.toFixed(2) + ')' : ''; }
+  function estConf(d) { return typeof d.seedSd === 'number' ? '\u00b1' + sdD(d.seed, d.seedSd) + ' brackets' : confText(d.conf); }
+  function estNum(d) { if (typeof d.seed !== 'number') return ''; var v = toD(d.seed); return !isHalf(v) && Math.abs(v - E.seedValue(clamp(Math.floor(v), 1, 5), E.tierOf(v))) > 1e-6 ? ' (' + v.toFixed(2) + ')' : ''; }
   function seedBlock() {
     var v = seedFromForm(), sdv = typeof form.sdx === 'number' ? form.sdx : seedSdDefault();
     var h = '<label>How sure are you about this estimate?</label><div class="seg">' + CONF_LABELS.map(function (c) {
@@ -267,7 +313,7 @@
         '<div class="scale"><span>B1</span><span>B2</span><span>B3</span><span>B4</span><span>B5</span></div>' +
         '<label>Uncertainty: <b id="sdout">\u00b1' + sdv.toFixed(2) + '</b> brackets</label>' +
         '<input type="range" class="slider" data-seed="sdx" min="0.1" max="1.2" step="0.05" value="' + sdv.toFixed(2) + '">' +
-        '<p class="small muted">About 2 times in 3, the true strength is within this distance of your estimate. The presets are \u00b1' + [ 'solid', 'fair', 'rough'].map(function (c) { return (E.settingsOf(db).seedSd * E.CONF[c]).toFixed(2); }).join(', \u00b1') + '. Smaller means early results move the rating less.</p>' +
+        '<p class="small muted">About 2 times in 3, the true strength is within this distance of your estimate. The presets are \u00b1' + [ 'solid', 'fair', 'rough'].map(function (c) { return (E.settingsOf(db).seedSd * E.CONF[c] * slopeD(fromD(v))).toFixed(2); }).join(', \u00b1') + '. Smaller means early results move the rating less.</p>' +
         ((typeof form.exact === 'number' || typeof form.sdx === 'number') ? '<button class="btn sec small" data-act="seedAdvReset">Back to the presets</button>' : '') +
         '</div>';
     }
@@ -275,9 +321,15 @@
   }
   function seedOut(v, sd) { return seedLabel(v) + (typeof form.exact === 'number' || sd != null ? ' \u00b7 ' + v.toFixed(2) : '') + (sd != null ? ' \u00b1' + sd.toFixed(2) : ''); }
   function readSeed() {
-    var sd = typeof form.sdx === 'number' ? r2(form.sdx) : null, conf = form.conf || 'fair';
-    if (sd != null) { var base = E.settingsOf(db).seedSd; conf = sd / base < 0.8 ? 'solid' : sd / base < 1.25 ? 'fair' : 'rough'; } // nearest label, for places that show one
-    return { seed: typeof form.exact === 'number' ? r2(form.exact) : seedFromForm(), conf: conf, sd: sd };
+    var raw = seedFromForm(), seed;
+    if (typeof form.origSeed === 'number' && Math.abs(raw - form.origDisp) < 1e-9) seed = form.origSeed; // untouched
+    else seed = fromD(typeof form.exact === 'number' ? r2(raw) : raw);
+    var sd = null, conf = form.conf || 'fair';
+    if (typeof form.sdx === 'number') {
+      sd = typeof form.origSd === 'number' && Math.abs(form.sdx - form.origSdDisp) < 1e-9 && seed === form.origSeed ? form.origSd : Math.round(form.sdx / slopeD(seed) * 1000) / 1000;
+      var base = E.settingsOf(db).seedSd; conf = sd / base < 0.8 ? 'solid' : sd / base < 1.25 ? 'fair' : 'rough'; // nearest label, for places that show one
+    }
+    return { seed: seed, conf: conf, sd: sd };
   }
   // Setting an estimate records when (date and the game counter), so later games can test it fairly.
   function applySeed(deck, sd) {
@@ -376,7 +428,7 @@
         '<div class="row"><div class="rank">' + (d.retired ? '' : rank) + '</div>' + deckArt(d) + '<div class="grow"><div class="name">' + esc(d.name) + (d.retired ? '<span class="pill">retired</span>' : '') + (d.needsSeed ? '<span class="pill">not estimated</span>' : '') + '</div>' +
         (cmdrText(d) ? '<div class="sub">' + esc(cmdrText(d)) + '</div>' : '') +
         '<div class="sub">' + (d.ownerId ? pLink(d.ownerId) : 'No owner') + ' · ' + r.wins + ' won of ' + r.games + (l ? ' · last ' + esc(l.date) : '') + '</div></div>' +
-        '<div class="rate"><b>' + E.labelFor(r.mean) + '</b><span>' + r.mean.toFixed(2) + ' ±' + r.sd.toFixed(1) + '</span></div></div>' +
+        '<div class="rate"><b>' + lab(r.mean) + '</b><span>' + num(r.mean) + ' ±' + sdD(r.mean, r.sd, 1) + '</span></div></div>' +
         rangeBar(r.mean, r.sd) + '</button>';
     }).join('');
     var chips = me ? '<div class="seg"><button class="' + (filt === 'mine' ? 'on' : '') + '" data-act="deckFilter" data-v="mine">My decks</button><button class="' + (filt === 'all' ? 'on' : '') + '" data-act="deckFilter" data-v="all">Everyone’s</button></div>' : '';
@@ -395,8 +447,8 @@
     var res = F(), r = res.deck[d.id], ups = E.sortedUpdates(d);
     var vers = ups.map(function (u, i) {
       var v = r.versions[i + 1];
-      return '<div class="card"><div class="row"><div class="grow"><div class="name">' + esc(u.date) + '</div><div class="sub">' + u.cards + ' card' + (u.cards === 1 ? '' : 's') + ' changed · ' + (u.goal != null ? 'aiming for ' + E.labelFor(u.goal) : u.dir === 'up' ? 'aiming stronger' : u.dir === 'down' ? 'aiming weaker' : 'same level') + '</div></div>' +
-        '<div class="rate"><b>' + E.labelFor(v.mean) + '</b><span>' + v.mean.toFixed(2) + ' ±' + v.sd.toFixed(1) + '</span></div></div></div>';
+      return '<div class="card"><div class="row"><div class="grow"><div class="name">' + esc(u.date) + '</div><div class="sub">' + u.cards + ' card' + (u.cards === 1 ? '' : 's') + ' changed · ' + (u.goal != null ? 'aiming for ' + lab(u.goal) : u.dir === 'up' ? 'aiming stronger' : u.dir === 'down' ? 'aiming weaker' : 'same level') + '</div></div>' +
+        '<div class="rate"><b>' + lab(v.mean) + '</b><span>' + num(v.mean) + ' ±' + sdD(v.mean, v.sd, 1) + '</span></div></div></div>';
     }).reverse().join('');
     var v0 = r.versions[0];
     // another deck of the same owner with this name or commander, never seen in the same game: offer to merge
@@ -409,8 +461,8 @@
     var recent = recentCards(function (g) { return g.seats.some(function (s) { return s.d === d.id; }); }, 3);
     return { title: esc(d.name), back: true, body: (ui.mergeUndo && ui.mergeUndo.y === d.id ? '<div class="undo-row"><span class="grow">' + esc(ui.mergeUndo.msg) + '.</span><button class="btn sec small" data-act="mergeUndo">Undo</button></div>' : '') + dupNote + deckArt(d, 'art-banner') +
       (cmdrText(d) ? '<div class="muted" style="margin-top:-4px">' + esc(cmdrText(d)) + '</div>' : '') +
-      '<div class="big-label">' + E.labelFor(r.mean) + '</div>' +
-      '<div class="muted">' + r.mean.toFixed(2) + ' \u00b1' + r.sd.toFixed(2) + ' \u00b7 confidence: ' + conf(r.sd) + '</div>' +
+      '<div class="big-label">' + lab(r.mean) + '</div>' +
+      '<div class="muted">' + num(r.mean) + ' \u00b1' + sdD(r.mean, r.sd) + ' \u00b7 confidence: ' + conf(r.sd) + '</div>' +
       '<div style="margin:8px 0 2px">' + estStatus(d, res) + (typeof d.declared === 'number' ? ' <span class="pill">Playgroup: Bracket ' + d.declared + '</span>' : '') + '</div>' +
       (d.needsSeed ? '<div class="small muted">Assumed from ' + (WHY[(res.seeds.__why || {})[d.id]] || 'defaults') + '.</div><button class="btn small" data-act="open" data-name="editdeck" data-id="' + d.id + '">Estimate this deck</button>' : '') +
       '<div style="margin-top:10px">' + rangeBar(r.mean, r.sd, true) + '</div>' +
@@ -419,9 +471,9 @@
       '<p class="small muted">Owner: ' + (d.ownerId ? '<button class="small" style="color:var(--accent)" data-act="open" data-name="player" data-id="' + d.ownerId + '">' + esc(pName(d.ownerId)) + '</button>' : 'none') + '</p>' +
       '<button class="btn" data-act="open" data-name="update" data-id="' + d.id + '">Log a deck update</button>' +
       '<h2>Versions</h2>' + vers +
-      '<div class="card"><div class="row"><div class="grow"><div class="name">Original build</div><div class="sub">Rating of the deck before any logged update</div></div><div class="rate"><b>' + E.labelFor(v0.mean) + '</b><span>' + v0.mean.toFixed(2) + ' ±' + v0.sd.toFixed(1) + '</span></div></div></div>' +
-      (d.needsSeed ? '<div class="card"><div class="row"><div class="grow"><div class="name">Not estimated by you</div><div class="sub">Starting point assumed from ' + (WHY[(res.seeds.__why || {})[d.id]] || 'defaults') + '</div></div><div class="rate"><b>' + E.labelFor(res.seeds[d.id]) + '</b><span>' + res.seeds[d.id].toFixed(2) + '</span></div></div></div>' :
-      '<div class="card"><div class="row"><div class="grow"><div class="name">Your estimate</div><div class="sub">' + estConf(d) + ' \u00b7 the starting point before results' + estDateText(d) + '</div></div><div class="rate"><b>' + seedLabel(d.seed) + '</b><span>' + d.seed.toFixed(2) + '</span></div></div></div>') +
+      '<div class="card"><div class="row"><div class="grow"><div class="name">Original build</div><div class="sub">Rating of the deck before any logged update</div></div><div class="rate"><b>' + lab(v0.mean) + '</b><span>' + num(v0.mean) + ' ±' + sdD(v0.mean, v0.sd, 1) + '</span></div></div></div>' +
+      (d.needsSeed ? '<div class="card"><div class="row"><div class="grow"><div class="name">Not estimated by you</div><div class="sub">Starting point assumed from ' + (WHY[(res.seeds.__why || {})[d.id]] || 'defaults') + '</div></div><div class="rate"><b>' + lab(res.seeds[d.id]) + '</b><span>' + num(res.seeds[d.id]) + '</span></div></div></div>' :
+      '<div class="card"><div class="row"><div class="grow"><div class="name">Your estimate</div><div class="sub">' + estConf(d) + ' \u00b7 the starting point before results' + estDateText(d) + '</div></div><div class="rate"><b>' + seedLabel(toD(d.seed)) + '</b><span>' + num(d.seed) + '</span></div></div></div>') +
       lazyChart('deck', d.id, function () { return deckChart(d); }) +
       (recent ? '<h2>Recent games</h2>' + recent + (r.games > 3 ? '<button class="btn sec" data-act="gamesFor" data-d="' + d.id + '" data-title="' + esc(d.name) + '">All ' + r.games + ' games</button>' : '') : '') +
       '<button class="btn sec" data-act="open" data-name="editdeck" data-id="' + d.id + '">Edit deck</button>' };
@@ -435,9 +487,9 @@
 
   function updateNote(d) {
     var s = S(), est = F().deck[d.id].mean;
-    var cards = Math.max(1, parseInt(form.cards, 10) || 1), goal = form.goalOn ? seedFromForm() : null;
+    var cards = Math.max(1, parseInt(form.cards, 10) || 1), goal = form.goalOn ? fromD(seedFromForm()) : null;
     var nudge = updateShift(cards, form.dir, goal, est, s), vol = s.volBase + s.volPerCard * cards;
-    return 'Rating nudge: <b>' + (nudge >= 0 ? '+' : '−') + Math.abs(nudge).toFixed(2) + '</b> brackets' + (goal != null ? ' (partway to ' + E.labelFor(goal) + '; an intention is not a result, so games decide the rest)' : '') + '. Added uncertainty: <b>±' + vol.toFixed(2) + '</b>.';
+    return 'Rating nudge: <b>' + (nudge >= 0 ? '+' : '−') + Math.abs(nudge).toFixed(2) + '</b> brackets' + (goal != null ? ' (partway to ' + lab(goal) + '; an intention is not a result, so games decide the rest)' : '') + '. Added uncertainty: <b>±' + vol.toFixed(2) + '</b>.';
   }
 
   V.update = function () {
@@ -451,7 +503,7 @@
         [['same', 'Same level'], ['up', 'Stronger'], ['down', 'Weaker']].map(function (o) { return '<button class="' + (form.dir === o[0] ? 'on' : '') + '" data-act="setDir" data-v="' + o[0] + '">' + o[1] + '</button>'; }).join('') + '</div>' +
         '<button class="btn sec small" data-act="toggleGoal">Set a target level instead</button>';
     return { title: 'Deck update', back: true, body:
-      '<p class="muted">' + esc(d.name) + ' is currently <b>' + E.labelFor(est) + '</b>. Most tuning keeps a deck at the same level, so by default the rating barely moves and the app just becomes a little less sure until new games come in.</p>' +
+      '<p class="muted">' + esc(d.name) + ' is currently <b>' + lab(est) + '</b>. Most tuning keeps a deck at the same level, so by default the rating barely moves and the app just becomes a little less sure until new games come in.</p>' +
       '<label>Cards changed</label><input type="number" inputmode="numeric" min="1" max="99" data-f="cards" value="' + esc(form.cards) + '">' + intent +
       '<label>Date</label><input type="date" data-f="date" value="' + esc(form.date) + '">' +
       '<div class="note" id="upnote">' + updateNote(d) + '</div>' +
@@ -509,14 +561,14 @@
 
   V.editdeck = function () {
     var d = db.decks[route.id]; if (!d) return notFound();
-    if (form.name == null) { form.name = d.name; form.commander = d.commander || ''; form.owner = d.ownerId || ''; seedToForm(d.needsSeed ? F().seeds[d.id] : d.seed); form.conf = d.needsSeed ? 'rough' : (d.conf || 'fair'); form.sdx = !d.needsSeed && typeof d.seedSd === 'number' ? d.seedSd : null; if (d.needsSeed) { form.exact = null; form.half = null; } form.adv = typeof form.exact === 'number' || typeof form.sdx === 'number'; form.seedTouched = false; }
+    if (form.name == null) { form.name = d.name; form.commander = d.commander || ''; form.owner = d.ownerId || ''; seedToForm(d.needsSeed ? F().seeds[d.id] : d.seed); form.conf = d.needsSeed ? 'rough' : (d.conf || 'fair'); form.sdx = !d.needsSeed && typeof d.seedSd === 'number' ? d.seedSd * slopeD(d.seed) : null; form.origSd = d.seedSd; form.origSdDisp = form.sdx; if (d.needsSeed) { form.exact = null; form.half = null; } form.adv = typeof form.exact === 'number' || typeof form.sdx === 'number'; form.seedTouched = false; }
     var players = Object.keys(db.players).map(function (k) { return db.players[k]; }).filter(function (p) { return !p.anon; });
     var games = F().deck[d.id].games;
     return { title: 'Edit deck', back: true, body:
       '<label>Deck name</label><input type="text" data-f="name" data-cmd="1" value="' + esc(form.name) + '" autocomplete="off">' + suggestBox('name') +
       '<label>Commander (optional)</label><input type="text" data-f="commander" data-cmd="1" value="' + esc(form.commander || '') + '" placeholder="Start typing to search" autocomplete="off">' + suggestBox('commander') +
       '<label>Owner</label><select data-f="owner"><option value="">No owner</option>' + players.map(function (p) { return '<option value="' + p.id + '"' + (p.id === form.owner ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') + '</select>' +
-      (d.needsSeed ? '<div class="note">Not estimated yet: currently assumed ' + E.labelFor(F().seeds[d.id]) + ' (' + (WHY[(F().seeds.__why || {})[d.id]] || '') + '). Pick a bracket below to make it your estimate; leave it alone to keep it a placeholder.</div>' : '') +
+      (d.needsSeed ? '<div class="note">Not estimated yet: currently assumed ' + lab(F().seeds[d.id]) + ' (' + (WHY[(F().seeds.__why || {})[d.id]] || '') + '). Pick a bracket below to make it your estimate; leave it alone to keep it a placeholder.</div>' : '') +
       seedBlock(d.id) +
       '<p class="small muted">Changing this only changes where the rating starts from. Game results are kept.' + (games > 0 ? ' Only change it for something new you have learned about the deck, such as seeing the list, never because of how games went. For card changes, use Log a deck update.' : '') + '</p>' +
       '<button class="btn" data-act="saveEditDeck" data-id="' + d.id + '">Save</button>' +
@@ -553,12 +605,12 @@
     var decks = Object.keys(db.decks).map(function (k) { return db.decks[k]; }).filter(function (d) { return d.ownerId === p.id && !d.anon; })
       .sort(function (a, b) { return res.deck[b.id].mean - res.deck[a.id].mean; });
     return { title: esc(p.name), back: true, body:
-      '<div class="big-label">' + sgn(r.skill) + '</div><div class="muted">skill ±' + r.sd.toFixed(2) + ' brackets · confidence: ' + conf(r.sd) + '</div>' + '<div class="small muted">Starting estimate: ' + ((p.skill || 'avg') === 'avg' ? 'typical' : skillText(p) + ' than typical') + ' (' + confText(p.skillConf) + ')' + (typeof p.deckLevel === 'number' ? ' \u00b7 unestimated decks assumed ' + E.labelFor(p.deckLevel) : '') + '</div>' +
+      '<div class="big-label">' + sgn(r.skill) + '</div><div class="muted">skill ±' + r.sd.toFixed(2) + ' brackets · confidence: ' + conf(r.sd) + '</div>' + '<div class="small muted">Starting estimate: ' + ((p.skill || 'avg') === 'avg' ? 'typical' : skillText(p) + ' than typical') + ' (' + confText(p.skillConf) + ')' + (typeof p.deckLevel === 'number' ? ' \u00b7 unestimated decks assumed ' + lab(p.deckLevel) : '') + '</div>' +
       '<div class="stats"><div class="stat"><b>' + r.games + '</b><span>games</span></div><div class="stat"><b>' + r.wins + '</b><span>wins</span></div><div class="stat"><b>' + decks.length + '</b><span>decks</span></div></div>' +
       lazyChart('player', p.id, function () { return playerChart(p); }) +
       '<h2>Decks</h2><p class="small muted" style="margin-top:-4px">' + decks.filter(function (d) { return !d.needsSeed; }).length + ' of ' + decks.length + ' estimated by you</p>' + (decks.map(function (d) {
         var dr = res.deck[d.id];
-        return '<button class="card' + (d.retired ? ' dim' : '') + '" data-act="open" data-name="deck" data-id="' + d.id + '"><div class="row">' + deckArt(d) + '<div class="grow"><div class="name">' + esc(d.name) + '</div>' + (cmdrText(d) ? '<div class="sub">' + esc(cmdrText(d)) + '</div>' : '') + '<div class="sub">' + dr.wins + ' won of ' + dr.games + '</div><div style="margin-top:4px">' + estStatus(d, res) + '</div></div><div class="rate"><b>' + E.labelFor(dr.mean) + '</b><span>' + dr.mean.toFixed(2) + '</span></div></div></button>';
+        return '<button class="card' + (d.retired ? ' dim' : '') + '" data-act="open" data-name="deck" data-id="' + d.id + '"><div class="row">' + deckArt(d) + '<div class="grow"><div class="name">' + esc(d.name) + '</div>' + (cmdrText(d) ? '<div class="sub">' + esc(cmdrText(d)) + '</div>' : '') + '<div class="sub">' + dr.wins + ' won of ' + dr.games + '</div><div style="margin-top:4px">' + estStatus(d, res) + '</div></div><div class="rate"><b>' + lab(dr.mean) + '</b><span>' + num(dr.mean) + '</span></div></div></button>';
       }).join('') || '<div class="muted small">No decks yet.</div>') +
       '<button class="btn" data-act="open" data-name="newdeck" data-owner="' + p.id + '">Add a deck for ' + esc(p.name) + '</button>' +
       (function () { var rc = recentCards(function (g) { return g.seats.some(function (s) { return s.p === p.id; }); }, 3); return rc ? '<h2>Recent games</h2>' + rc + (r.games > 3 ? '<button class="btn sec" data-act="gamesFor" data-p="' + p.id + '" data-title="' + esc(p.name) + '">All ' + r.games + ' games</button>' : '') : ''; })() +
@@ -594,7 +646,7 @@
         '<button class="btn small" style="margin:0" data-act="open" data-name="promote" data-kind="player" data-id="' + p.id + '">Name them</button></div></div>';
     }).join('');
     var dl = gd.map(function (d) {
-      return '<div class="card"><div class="row"><div class="grow"><div class="name">Unknown deck <span class="pill">' + E.labelFor(res.seeds[d.id]) + (d.autoSeed ? ' (table)' : '') + '</span></div><div class="sub">' + (d.ownerId ? esc(pName(d.ownerId)) + ' · ' : '') + esc(first(function (g) { return g.seats.some(function (s) { return s.d === d.id; }); })) + '</div></div>' +
+      return '<div class="card"><div class="row"><div class="grow"><div class="name">Unknown deck <span class="pill">' + lab(res.seeds[d.id]) + (d.autoSeed ? ' (table)' : '') + '</span></div><div class="sub">' + (d.ownerId ? esc(pName(d.ownerId)) + ' · ' : '') + esc(first(function (g) { return g.seats.some(function (s) { return s.d === d.id; }); })) + '</div></div>' +
         '<button class="btn small" style="margin:0" data-act="open" data-name="promote" data-kind="deck" data-id="' + d.id + '">Name it</button></div></div>';
     }).join('');
     return { title: 'Guests', back: true, body:
@@ -609,7 +661,7 @@
     return { title: kind === 'player' ? 'Name this player' : 'Name this deck', back: true, body:
       '<label>Name</label><input type="text" data-f="name"' + (kind === 'deck' ? ' data-cmd="1"' : '') + ' data-autofocus value="' + esc(form.name) + '" autocomplete="off">' + (kind === 'deck' ? suggestBox('name') : '') +
       (kind === 'player' ? skillBlock() + deckLevelBlock() : '') +
-      (kind === 'deck' ? '<p class="small muted">' + (ent.autoSeed ? 'It stays \u201cnot estimated\u201d (assumed to match the table) until you estimate it on its page.' : 'Your guess when you logged it (' + E.labelFor(ent.seed) + ') becomes a rough estimate; you can change it on its page.') + '</p>' : '') +
+      (kind === 'deck' ? '<p class="small muted">' + (ent.autoSeed ? 'It stays \u201cnot estimated\u201d (assumed to match the table) until you estimate it on its page.' : 'Your guess when you logged it (' + lab(ent.seed) + ') becomes a rough estimate; you can change it on its page.') + '</p>' : '') +
       (kind === 'deck' ? '<label>Owner</label><select data-f="owner">' + players.map(function (p) { return '<option value="' + p.id + '"' + (p.id === form.owner ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') + '</select>' : '') +
       '<button class="btn" data-act="savePromote" data-kind="' + kind + '" data-id="' + route.id + '">Save</button>' };
   };
@@ -751,7 +803,9 @@
   }
   function deckChart(d) {
     var hs = deckHistory(d.id); if (hs.length < 2) return '';
-    var seed = { x: 'start', y: d.needsSeed ? F().seeds[d.id] : d.seed, lo: d.needsSeed ? F().seeds[d.id] : d.seed, hi: d.needsSeed ? F().seeds[d.id] : d.seed, won: false };
+    hs = hs.map(function (q) { return Object.assign({}, q, { y: toD(q.y), lo: toD(q.lo), hi: toD(q.hi) }); }); // plotted on the shown scale
+    var sv = toD(d.needsSeed ? F().seeds[d.id] : d.seed);
+    var seed = { x: 'start', y: sv, lo: sv, hi: sv, won: false };
     var series = historySeries(hs, seed, function (q) { return E.labelFor(q.y) + ' ' + q.y.toFixed(2) + (q.hi > q.lo ? ' \u00b1' + ((q.hi - q.lo) / 2).toFixed(2) : ''); });
     var lo = Math.min.apply(null, series.map(function (p) { return p.lo; })), hi = Math.max.apply(null, series.map(function (p) { return p.hi; }));
     var ymin = Math.max(1, Math.floor(lo * 2) / 2 - 0.25), ymax = Math.min(6, Math.ceil(hi * 2) / 2 + 0.25);
@@ -1047,11 +1101,11 @@
     g.seats.forEach(function (s, i) { var d = db.decks[s.d]; if (i !== w && d && !d.anon && !prev.some(function (x) { return x.seats.some(function (y) { return y.d === s.d; }); })) add(2, 'deb' + i, ['Debut for ' + esc(d.name) + '.', 'First outing for ' + esc(d.name) + '.']); });
     var lv = g.seats.map(function (s) { return lvlOf(before, s.d); }), minLv = Math.min.apply(null, lv), maxLv = Math.max.apply(null, lv);
     var named = function (i) { var d = db.decks[g.seats[i].d]; return d && !d.anon; }; // an unknown deck's level is only a guess
-    if (lv[w] === minLv && maxLv - minLv >= 0.5 && named(w)) add(6, 'weak', ['The lowest-rated deck at the table won: ' + esc(deckNm(ws.d)) + ' (' + E.labelFor(lv[w]) + ').', esc(deckNm(ws.d)) + ', the weakest deck on paper (' + E.labelFor(lv[w]) + '), took it.']);
-    var strong = lv.indexOf(maxLv); if (strong !== w && maxLv - minLv >= 0.5 && db.decks[g.seats[strong].d] && !db.decks[g.seats[strong].d].anon) add(3, 'strong', ['The strongest deck on paper, ' + esc(deckNm(g.seats[strong].d)) + ' (' + E.labelFor(maxLv) + '), didn’t win.']);
+    if (lv[w] === minLv && maxLv - minLv >= 0.5 && named(w)) add(6, 'weak', ['The lowest-rated deck at the table won: ' + esc(deckNm(ws.d)) + ' (' + lab(lv[w]) + ').', esc(deckNm(ws.d)) + ', the weakest deck on paper (' + lab(lv[w]) + '), took it.']);
+    var strong = lv.indexOf(maxLv); if (strong !== w && maxLv - minLv >= 0.5 && db.decks[g.seats[strong].d] && !db.decks[g.seats[strong].d].anon) add(3, 'strong', ['The strongest deck on paper, ' + esc(deckNm(g.seats[strong].d)) + ' (' + lab(maxLv) + '), didn’t win.']);
     // rating moves
     var moved = null, moves = {};
-    g.seats.forEach(function (s) { var a = after.deck[s.d], b = before.deck[s.d]; if (!a || !b || a.anon || moves[s.d] != null) return; moves[s.d] = a.mean - b.mean; if (E.labelFor(a.mean) !== E.labelFor(b.mean)) add(4, 'lab' + s.d, [esc(deckNm(s.d)) + ' moved from ' + E.labelFor(b.mean) + ' to ' + E.labelFor(a.mean) + '.', 'New label for ' + esc(deckNm(s.d)) + ': ' + E.labelFor(a.mean) + ' (was ' + E.labelFor(b.mean) + ').']); if (!moved || Math.abs(moves[s.d]) > Math.abs(moves[moved])) moved = s.d; });
+    g.seats.forEach(function (s) { var a = after.deck[s.d], b = before.deck[s.d]; if (!a || !b || a.anon || moves[s.d] != null) return; moves[s.d] = toD(a.mean) - toD(b.mean); if (lab(a.mean) !== lab(b.mean)) add(4, 'lab' + s.d, [esc(deckNm(s.d)) + ' moved from ' + lab(b.mean) + ' to ' + lab(a.mean) + '.', 'New label for ' + esc(deckNm(s.d)) + ': ' + lab(a.mean) + ' (was ' + lab(b.mean) + ').']); if (!moved || Math.abs(moves[s.d]) > Math.abs(moves[moved])) moved = s.d; });
     if (moved && Math.abs(moves[moved]) >= 0.08) add(3, 'mv', ['Biggest mover: ' + esc(deckNm(moved)) + ' ' + (moves[moved] > 0 ? '+' : '−') + Math.abs(moves[moved]).toFixed(2) + '.', esc(deckNm(moved)) + ' moved most, ' + (moves[moved] > 0 ? 'up ' : 'down ') + Math.abs(moves[moved]).toFixed(2) + '.']);
     // your milestones
     var me = myId(); if (me && g.seats.some(function (s) { return s.p === me; })) { var c = prev.filter(function (x) { return x.seats.some(function (s) { return s.p === me; }); }).length + 1; if (c % 50 === 0) add(7, 'mile', ['Your ' + ordinal(c) + ' logged game.']); }
@@ -1162,7 +1216,7 @@
     var cards = g.seats.map(function (s, i) {
       var won = i === g.winner, dk = db.decks[s.d], pl = db.players[s.p];
       var db0 = before.deck[s.d], da = after.deck[s.d], pb = before.player[s.p], pa = after.player[s.p];
-      var deckLine = dk && !dk.anon && db0 && da ? E.labelFor(da.mean) + ' · ' + db0.mean.toFixed(2) + ' → ' + da.mean.toFixed(2) + ' ' + fmtDelta(da.mean, db0.mean) : (dk ? 'not rated (' + (dk.autoSeed || dk.needsSeed ? 'assumed table level ' : 'estimate ') + E.labelFor(after.seeds[s.d]) + ')' : '');
+      var deckLine = dk && !dk.anon && db0 && da ? lab(da.mean) + ' · ' + num(db0.mean) + ' → ' + num(da.mean) + ' ' + fmtDelta(toD(da.mean), toD(db0.mean)) : (dk ? 'not rated (' + (dk.autoSeed || dk.needsSeed ? 'assumed table level ' : 'estimate ') + lab(after.seeds[s.d]) + ')' : '');
       var skillLine = pl && !pl.anon && pb && pa ? 'skill ' + sgn(pb.skill) + ' → ' + sgn(pa.skill) + ' ' + fmtDelta(pa.skill, pb.skill) : '';
       var extra = '<div class="small" style="margin-top:6px">' + deckLine + '</div>' + (skillLine ? '<div class="small muted">' + skillLine + '</div>' : '');
       return seatCard(i, deckArt(dk), esc(seatTitle(w.seats[i] || { p: s.p }, i)), esc(dk ? (dk.anon ? 'Unknown deck' : dk.name) : '?'), seatTags(w.seats[i] || s, w), pr[i], won, extra);
@@ -1195,7 +1249,7 @@
   function seatLabelP(s) { return s.p ? pName(s.p) : null; }
   function seatShowP(s) { return seatLabelP(s) || 'Guest'; }
   function seatShowD(s) { return seatLabelD(s) || 'Unknown deck (table level)'; }
-  function seatLabelD(s) { return s.d ? (typeof s.d === 'object' ? (s.d.keep ? 'Unknown deck' : 'Unknown (' + E.labelFor(s.d.anonSeed) + ')') : dName(s.d)) : null; }
+  function seatLabelD(s) { return s.d ? (typeof s.d === 'object' ? (s.d.keep ? 'Unknown deck' : 'Unknown (' + lab(s.d.anonSeed) + ')') : dName(s.d)) : null; }
   function draftPredict() {
     var res = F(), k = res.S.kappa, recMull = E.mullRecorded(draft.seats);
     var st = draft.seats.map(function (s) {
@@ -1231,15 +1285,15 @@
   function seatTitle(s, i) { var n = seatShowP(s); return n === 'Guest' ? 'Guest (seat ' + (i + 1) + ')' : n; }
   // ---------------------------------------------------------------- which deck should I bring?
   function oppLevel(s, res) {
-    if (s.d && typeof s.d === 'object') return { lvl: s.d.anonSeed, src: 'your guess ' + E.labelFor(s.d.anonSeed) };
-    if (s.d) { var r = res.deck[s.d], dd = db.decks[s.d]; var lv = r && !r.anon ? r.mean : (res.seeds[s.d] != null ? res.seeds[s.d] : dd.seed); return { lvl: lv, src: dName(s.d) + ' ' + E.labelFor(lv) }; }
+    if (s.d && typeof s.d === 'object') return { lvl: s.d.anonSeed, src: 'your guess ' + lab(s.d.anonSeed) };
+    if (s.d) { var r = res.deck[s.d], dd = db.decks[s.d]; var lv = r && !r.anon ? r.mean : (res.seeds[s.d] != null ? res.seeds[s.d] : dd.seed); return { lvl: lv, src: dName(s.d) + ' ' + lab(lv) }; }
     var pl = s.p && s.p !== 'guest' ? db.players[s.p] : null;
-    if (pl && typeof pl.deckLevel === 'number') return { lvl: pl.deckLevel, src: 'their usual level, ' + E.labelFor(pl.deckLevel) };
+    if (pl && typeof pl.deckLevel === 'number') return { lvl: pl.deckLevel, src: 'their usual level, ' + lab(pl.deckLevel) };
     if (pl) {
       var ds = Object.keys(db.decks).filter(function (k) { var d = db.decks[k]; return d.ownerId === s.p && !d.anon && !d.retired && res.deck[k] && res.deck[k].games > 0; });
-      if (ds.length) { var a = ds.reduce(function (t, k) { return t + res.deck[k].mean; }, 0) / ds.length; return { lvl: a, src: 'average of their decks, ' + E.labelFor(a) }; }
+      if (ds.length) { var a = ds.reduce(function (t, k) { return t + res.deck[k].mean; }, 0) / ds.length; return { lvl: a, src: 'average of their decks, ' + lab(a) }; }
     }
-    return { lvl: 3.5, src: 'unknown, assumed B3 mid' };
+    return { lvl: 3.5, src: 'unknown, assumed ' + lab(3.5) };
   }
   V.bring = function () {
     if (!draft) return { title: 'Which deck?', back: true, body: '<div class="empty">Start logging a game first.</div>' };
@@ -1268,11 +1322,11 @@
       var fl = fit(r);
       var big = mode === 'win' ? Math.round(100 * r.pWin) + '%' : (r.gap >= 0 ? '+' : '\u2212') + Math.abs(r.gap).toFixed(2);
       var small = mode === 'win' ? 'deck ' + (r.gap >= 0 ? '+' : '\u2212') + Math.abs(r.gap).toFixed(2) + ' vs table' : 'decks only: ' + Math.round(100 * r.pDeck) + '% to win';
-      return '<button class="card" data-act="bringPick" data-id="' + r.id + '"><div class="row">' + deckArt(db.decks[r.id]) + '<div class="grow"><div class="name">' + esc(db.decks[r.id].name) + (j === 0 ? '<span class="pill accent">fairest</span>' : '') + '</div><div class="sub">' + E.labelFor(r.lvl) + ' ' + r.lvl.toFixed(2) + ' \u00b7 <b style="color:' + (fl === 'fair' ? 'var(--good)' : fl.indexOf('too') === 0 ? 'var(--bad)' : 'var(--warn)') + '">' + fl + '</b></div></div><div class="rate"><b>' + big + '</b><span>' + small + '</span></div></div></button>';
+      return '<button class="card" data-act="bringPick" data-id="' + r.id + '"><div class="row">' + deckArt(db.decks[r.id]) + '<div class="grow"><div class="name">' + esc(db.decks[r.id].name) + (j === 0 ? '<span class="pill accent">fairest</span>' : '') + '</div><div class="sub">' + lab(r.lvl) + ' ' + num(r.lvl) + ' \u00b7 <b style="color:' + (fl === 'fair' ? 'var(--good)' : fl.indexOf('too') === 0 ? 'var(--bad)' : 'var(--warn)') + '">' + fl + '</b></div></div><div class="rate"><b>' + big + '</b><span>' + small + '</span></div></div></button>';
     }).join('');
     return { title: 'Which deck?', back: true, body:
       '<div class="seg"><button class="' + (mode === 'win' ? 'on' : '') + '" data-act="bringMode" data-v="win">Win chance</button><button class="' + (mode === 'deck' ? 'on' : '') + '" data-act="bringMode" data-v="deck">Deck power only</button></div>' +
-      '<p class="small muted">' + (mode === 'win' ? 'Your chance of winning with each deck, counting decks and players. The fairest is closest to an even share (' + Math.round(100 * fair) + '% at ' + n + ' players).' : 'How far each deck\u2019s rating is from the table\u2019s average deck (' + E.labelFor(table) + ', ' + table.toFixed(2) + '), in brackets, ignoring who is playing. The fairest is closest to 0.') + ' ' + (mode === 'win' ? 'Fair is within 5 points of an even share; too strong or weak is more than 15 points off.' : 'Fair is within half a step (low, mid, high) of the table; too strong or weak is more than half a bracket off.') + ' Tap a deck to use it.</p>' +
+      '<p class="small muted">' + (mode === 'win' ? 'Your chance of winning with each deck, counting decks and players. The fairest is closest to an even share (' + Math.round(100 * fair) + '% at ' + n + ' players).' : 'How far each deck\u2019s rating is from the table\u2019s average deck (' + lab(table) + ', ' + num(table) + '), in brackets, ignoring who is playing. The fairest is closest to 0.') + ' ' + (mode === 'win' ? 'Fair is within 5 points of an even share; too strong or weak is more than 15 points off.' : 'Fair is within half a step (low, mid, high) of the table; too strong or weak is more than half a bracket off.') + ' Tap a deck to use it.</p>' +
       cards +
       '<h2>The table</h2><div class="card small">' + others.map(function (o) { return '<div style="padding:3px 0"><b>' + esc(o.name) + '</b> <span class="muted">\u00b7 ' + esc(o.src) + (mode === 'win' && o.skill ? ' \u00b7 skill ' + sgn(o.skill) : '') + '</span></div>'; }).join('') +
       '<div class="muted" style="margin-top:6px">Pick opponents\u2019 decks on the previous screen if you know them; otherwise their usual level or the average of their decks is used.</div></div>' };
@@ -1303,7 +1357,7 @@
     var rows = items.map(function (id) {
       var r = res.deck[id], sel = w.feels ? w.feels[id] : null, pilot = w.seats.find(function (s) { return s.d === id; });
       return '<div class="card"><div class="row">' + deckArt(db.decks[id]) + '<div class="grow"><div class="name">' + esc(db.decks[id].name) + '</div><div class="sub">' + esc(pilot ? seatShowP(pilot) : pName(db.decks[id].ownerId)) + '</div></div>' +
-        (r ? '<div class="rate"><b>' + E.labelFor(r.mean) + '</b><span>±' + r.sd.toFixed(1) + '</span></div>' : '') + '</div>' +
+        (r ? '<div class="rate"><b>' + lab(r.mean) + '</b><span>±' + sdD(r.mean, r.sd, 1) + '</span></div>' : '') + '</div>' +
         '<div class="feelrow">' + [[-1, 'Weaker'], [0, 'As expected'], [1, 'Stronger']].map(function (o) { return '<button class="' + (sel === o[0] ? 'on' : '') + '" data-act="feelSet" data-d="' + id + '" data-v="' + o[0] + '">' + o[1] + '</button>'; }).join('') + '</div></div>';
     }).join('');
     return { title: 'How the decks felt', back: true, body: undoRow() +
@@ -1397,7 +1451,7 @@
       var sb = F0.player[me], sa = F1.player[me];
       you = '<h2>You</h2><div class="card"><div class="row"><div class="grow"><div class="name">' + wins + '–' + (played - wins) + '</div><div class="sub">expected about ' + exp.toFixed(1) + ' ' + (exp.toFixed(1) === '1.0' ? 'win' : 'wins') + ' from ' + played + (played === 1 ? ' game' : ' games') + '</div></div>' +
         (sb && sa ? '<div class="rate"><b>' + sgn(sa.skill) + '</b><span>skill ' + fmtDelta(sa.skill, sb.skill) + '</span></div>' : '') + '</div>' +
-        dorder.map(function (d) { var b0 = F0.deck[d], a0 = F1.deck[d], x = decks[d]; return '<div class="row small day-deck">' + deckArt(db.decks[d], 'art-thumb sm') + '<span class="grow">' + dLink(d) + ' <span class="muted">' + x.w + '–' + (x.g - x.w) + '</span></span>' + (b0 && a0 && !a0.anon ? '<span>' + b0.mean.toFixed(2) + ' → ' + a0.mean.toFixed(2) + ' ' + fmtDelta(a0.mean, b0.mean) + '</span>' : '') + '</div>'; }).join('') + '</div>';
+        dorder.map(function (d) { var b0 = F0.deck[d], a0 = F1.deck[d], x = decks[d]; return '<div class="row small day-deck">' + deckArt(db.decks[d], 'art-thumb sm') + '<span class="grow">' + dLink(d) + ' <span class="muted">' + x.w + '–' + (x.g - x.w) + '</span></span>' + (b0 && a0 && !a0.anon ? '<span>' + num(b0.mean) + ' → ' + num(a0.mean) + ' ' + fmtDelta(toD(a0.mean), toD(b0.mean)) + '</span>' : '') + '</div>'; }).join('') + '</div>';
     }
     var wl = Object.keys(tally).sort(function (a, b) { return tally[b].w - tally[a].w || tally[b].g - tally[a].g; }).map(function (k) { return '<div class="row small" style="padding:3px 0"><span class="grow">' + (k === 'guest' ? 'Guests' : pLink(k)) + '</span><span>' + tally[k].w + ' of ' + tally[k].g + '</span></div>'; }).join('');
     return { title: fmtDay(route.date), back: true, body:
@@ -1417,10 +1471,12 @@
     }
     return { title: 'More', body:
       '<h2>You</h2><select data-me><option value="">Not set</option>' + players.map(function (p) { return '<option value="' + p.id + '"' + (p.id === me ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') + '</select>' +
-      '<h2>Unestimated decks</h2><div class="seg"><button class="' + (s.placeholder !== 'fixed' ? 'on' : '') + '" data-act="placeholderMode" data-v="table">Match the table</button><button class="' + (s.placeholder === 'fixed' ? 'on' : '') + '" data-act="placeholderMode" data-v="fixed">Always B3 mid</button></div>' +
-      '<p class="small muted">Decks you never estimated (placeholders and imported guest decks) are assumed to be as strong as your own deck\u2019s estimate in that game, since you usually pick a deck to match the table. Games without you fall back to B3 mid.</p>' +
+      '<h2>Unestimated decks</h2><div class="seg"><button class="' + (s.placeholder !== 'fixed' ? 'on' : '') + '" data-act="placeholderMode" data-v="table">Match the table</button><button class="' + (s.placeholder === 'fixed' ? 'on' : '') + '" data-act="placeholderMode" data-v="fixed">Always ' + lab(3.5) + '</button></div>' +
+      '<p class="small muted">Decks you never estimated (placeholders and imported guest decks) are assumed to be as strong as your own deck\u2019s estimate in that game, since you usually pick a deck to match the table. Games without you fall back to ' + lab(3.5) + '.</p>' +
       '<div class="seg"><button class="' + (s.useDeclared ? 'on' : '') + '" data-act="useDeclared" data-v="1">Use Playgroup brackets</button><button class="' + (!s.useDeclared ? 'on' : '') + '" data-act="useDeclared" data-v="0">Ignore them</button></div>' +
       '<p class="small muted">Owners\u2019 self-declared Playgroup brackets follow the card checklist, not how strong a deck plays, and made predictions worse on your data, so they are ignored by default. They still show on deck pages.</p>' +
+      '<h2>Brackets</h2><div class="seg"><button class="' + (newScale() ? 'on' : '') + '" data-act="bracketScale" data-v="new">December 2026</button><button class="' + (!newScale() ? 'on' : '') + '" data-act="bracketScale" data-v="old">Before December 2026</button></div>' +
+      '<p class="small muted">The December 2026 update moved the bottom of the old Bracket 3 down to 2, the top of it up into a new Bracket 4, and old Bracket 4 and cEDH into Bracket 5. Your data was converted to the new brackets once (the original is kept on this device); the old view just converts the labels back, so switching changes no data.</p>' +
       '<h2>Commander art</h2>' +
       '<div class="seg"><button class="' + (db.settings.showArt !== false ? 'on' : '') + '" data-act="showArt" data-v="1">Show</button><button class="' + (db.settings.showArt === false ? 'on' : '') + '" data-act="showArt" data-v="0">Hide</button></div>' +
       '<p class="small muted">Commander names and art come from Scryfall. The art loads from their servers when you are online. Deck Ledger is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. \u00a9Wizards of the Coast LLC.</p>' +
@@ -1464,7 +1520,7 @@
       return '<div class="note">Not enough data yet: ' + have + ' of ' + (cal.need || 3) + ' decks have ' + (cal.minGames || 20) + '+ games' + (cal.flat ? ', and their seeds are all the same bracket, so there is no spread to calibrate on' : '') + '. Using the fallback spacing for now.</div>';
     }
     var rows = cal.rows.slice().sort(function (a, b) { return b.games - a.games; }).map(function (r) {
-      return '<div class="row small" style="padding:3px 0"><span class="grow">' + dLink(r.id) + ' <span class="muted">' + r.games + ' games</span></span><span class="muted">seeded ' + E.labelFor(r.seed + 3) + '</span></div>';
+      return '<div class="row small" style="padding:3px 0"><span class="grow">' + dLink(r.id) + ' <span class="muted">' + r.games + ' games</span></span><span class="muted">seeded ' + lab(r.seed + 3) + '</span></div>';
     }).join('');
     return '<div class="note">Spacing in use: <b>' + cal.kappa.toFixed(2) + '</b> per bracket. Your decks alone suggest ' + cal.raw.toFixed(2) + ' from ' + cal.evidence + ' games; this is blended with the fallback (' + cal.manual + ') and moves toward your data as games accumulate. Based on ' + cal.rows.length + ' well-played decks:' + rows + '<div class="small" style="margin-top:6px">This assumes your seeds are right on average across these decks. If they are all guessed too close together or too far apart, the scale inherits that.</div></div>';
   }
@@ -1522,7 +1578,7 @@
           var mine = all.filter(function (d) { return realP && (d.ownerId === seat.p || lu2.pil[seat.p + '|' + d.id]); })
             .sort(function (a, b) { return (lu2.pil[seat.p + '|' + b.id] || 0) - (lu2.pil[seat.p + '|' + a.id] || 0) || a.name.localeCompare(b.name); });
           var others = all.filter(function (d) { return mine.indexOf(d) < 0; }).sort(function (a, b) { return a.name.localeCompare(b.name); });
-          var item = function (d) { return '<button class="item' + (seat.d === d.id ? ' cur' : '') + '" data-act="useDeck" data-id="' + d.id + '"><span>' + deckArt(d, 'art-thumb sm') + esc(d.name) + (cmdrText(d) ? ' <span class="muted small">' + esc(cmdrText(d)) + '</span>' : '') + (d.ownerId && d.ownerId !== seat.p ? ' <span class="muted small">' + esc(pName(d.ownerId)) + '</span>' : '') + '</span><span class="muted small">' + (res.deck[d.id] ? E.labelFor(res.deck[d.id].mean) : '') + '</span></button>'; };
+          var item = function (d) { return '<button class="item' + (seat.d === d.id ? ' cur' : '') + '" data-act="useDeck" data-id="' + d.id + '"><span>' + deckArt(d, 'art-thumb sm') + esc(d.name) + (cmdrText(d) ? ' <span class="muted small">' + esc(cmdrText(d)) + '</span>' : '') + (d.ownerId && d.ownerId !== seat.p ? ' <span class="muted small">' + esc(pName(d.ownerId)) + '</span>' : '') + '</span><span class="muted small">' + (res.deck[d.id] ? lab(res.deck[d.id].mean) : '') + '</span></button>'; };
           var ds = ui.sheetSort || 'recent', q = ui.search && ui.search.sheetD;
           if (ds === 'name') { mine.sort(function (a, b) { return a.name.localeCompare(b.name); }); }
           if (ds === 'games') { mine.sort(function (a, b) { return res.deck[b.id].games - res.deck[a.id].games; }); others.sort(function (a, b) { return res.deck[b.id].games - res.deck[a.id].games; }); }
@@ -1577,7 +1633,7 @@
   A.st = function (d) { form.st = +d.v; form.exact = null; form.half = null; form.seedTouched = true; render(); };
   A.half = function (d) { form.half = form.half === d.v ? null : d.v; form.exact = null; form.seedTouched = true; render(); };
   A.seedAdv = function () { form.adv = !form.adv; render(); };
-  A.seedAdvReset = function () { if (typeof form.exact === 'number') seedToForm(E.seedValue(clamp(Math.floor(form.exact), 1, 5), E.tierOf(form.exact))); form.exact = null; form.half = null; form.sdx = null; form.seedTouched = true; render(); };
+  A.seedAdvReset = function () { if (typeof form.exact === 'number') { form.sb = clamp(Math.floor(form.exact), 1, 5); form.st = E.tierOf(form.exact); } form.exact = null; form.half = null; form.sdx = null; form.seedTouched = true; render(); };
   A.setDir = function (d) { form.dir = d.v; render(); };
   A.closeSheet = function (d, el, e) { if (e.target === el) { var fn = function () { sheetGone(); render(); }; if (!popHist(fn)) fn(); } };
 
@@ -1678,7 +1734,7 @@
   A.saveUpdate = function (d) {
     var cards = parseInt(form.cards, 10); if (!(cards >= 1)) { toast('Enter how many cards changed'); return; }
     cards = Math.min(cards, 99);
-    var est = F().deck[d.id].mean, goal = form.goalOn ? seedFromForm() : null;
+    var est = F().deck[d.id].mean, goal = form.goalOn ? fromD(seedFromForm()) : null;
     var dir = goal != null ? (goal > est ? 'up' : goal < est ? 'down' : 'same') : (form.dir || 'same');
     var u = { id: uid(), date: form.date || today(), seq: nextSeq(), cards: cards, dir: dir, shift: updateShift(cards, dir, goal, est, S()) };
     if (goal != null) u.goal = goal;
@@ -1717,7 +1773,7 @@
   A.useDeck = function (d) { var w = cur(); if (!w) return; w.seats[sheet.seat].d = d.id; sheet.dirty = true; endSheet('Deck changed'); };
   A.showAllDecks = function () { sheet.showAll = true; render(); };
   A.deckUnknown = function () { sheet.mode = 'unknown'; form.sb = 3; form.st = 1; form.exact = null; form.half = null; render(); };
-  A.useUnknown = function () { var w = cur(); if (!w) return; w.seats[sheet.seat].d = { anonSeed: seedFromForm() }; sheet.dirty = true; endSheet('Deck changed'); };
+  A.useUnknown = function () { var w = cur(); if (!w) return; w.seats[sheet.seat].d = { anonSeed: fromD(seedFromForm()) }; sheet.dirty = true; endSheet('Deck changed'); };
   A.deckNew = function () { sheet.mode = 'new'; form.sb = 3; form.st = 1; form.exact = null; form.half = null; form.sdx = null; form.adv = false; form.newName = ''; form.conf = 'fair'; render(); };
   A.newDeckSave = function () {
     var name = (form.newName || '').trim(); if (!name) { toast('Enter a deck name'); return; }
@@ -1805,6 +1861,7 @@
   A.chartRange = function (d) { chartRange = d.v; try { localStorage.setItem('deckledger.chartRange', d.v); } catch (e) { /* ignore */ } render(); };
   A.showArt = function (d) { db.settings.showArt = d.v === '1'; save(); render(); };
   A.usePod = function (d) { db.settings.usePod = d.v === '1'; save(); render(); };
+  A.bracketScale = function (d) { db.settings.bracketScale = d.v === 'old' ? 'old' : 'new'; save(); render(); };
   A.useFirst = function (d) { db.settings.useFirst = d.v === '1'; save(); render(); };
   A.mullMode = function (d) { db.settings.mullMode = d.v; delete db.settings.useMull; save(); render(); };
   A.useDeclared = function (d) { db.settings.useDeclared = d.v === '1'; save(); render(); };

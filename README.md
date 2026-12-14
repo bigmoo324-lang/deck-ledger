@@ -55,3 +55,8 @@ To refresh the list (new sets), fetch `https://api.scryfall.com/cards/search?q=i
 
 ## Updating
 Upload the new files over the old ones. The service worker (`sw.js`) keeps the app working offline; its cache name changes with each release so phones pick up the new version the next time the app is opened online.
+
+## Brackets (December 2026)
+Data is stored on the December 2026 brackets. The first time the app opens (or imports a backup) from before the change, it converts every stored bracket value once: deck estimates and their history, custom uncertainties, update targets and nudges, players' usual deck levels, feel-tap anchors, and unknown decks in a game in progress. The original data is kept on the device under deckledger.v1.preDec2026. Old value → new: up to 2.00 unchanged; 2.00–3.15 → B2; 3.15–3.67 → B3; 3.67–4.33 → B4; 4.33–6.00 → B5, straight lines in between. The boundaries come from where the owner placed his own decks (Anowon down towards 2; Yorvo and Kalamax up to 4; Vivi and Abdel up to 5). More → Brackets can show the old labels instead; that only converts what is shown.
+
+The model now treats equal steps on the new scale as equal. Over 218 games, predicting each from the ones before it, the old scale did slightly better (8.6% better than chance against 7.5%), but the difference was not significant, and those estimates were all made thinking in old brackets.
